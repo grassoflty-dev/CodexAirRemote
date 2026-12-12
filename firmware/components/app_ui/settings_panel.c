@@ -56,11 +56,12 @@ static const char *TAG = "settings";
 #define CLOSE_ZONE_Y 420
 #define CLOSE_MIN_DY 70
 
-#define PANEL_BG 0x10151d
+/* 与主页面同一套色板：背景 0x0b121d、按钮底色 0x182638（见 app_ui.c）。 */
+#define PANEL_BG 0x0b121d
 #define PANEL_TRACK 0x38383a
 #define PANEL_FILL 0xf5f5f7
-#define ROTATE_BG 0x1d2f4d
-#define ROTATE_BG_PRESSED 0x16263f
+#define ROTATE_BG 0x182638
+#define ROTATE_BG_PRESSED 0x405777
 #define ROTATE_BORDER 0x54719e
 #define ROTATE_BORDER_PRESSED 0x7fa3d1
 
