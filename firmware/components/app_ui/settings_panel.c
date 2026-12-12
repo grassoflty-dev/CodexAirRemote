@@ -56,9 +56,13 @@ static const char *TAG = "settings";
 #define CLOSE_ZONE_Y 420
 #define CLOSE_MIN_DY 70
 
-#define PANEL_BG 0x0b0f14
+#define PANEL_BG 0x10151d
 #define PANEL_TRACK 0x38383a
 #define PANEL_FILL 0xf5f5f7
+#define ROTATE_BG 0x1d2f4d
+#define ROTATE_BG_PRESSED 0x16263f
+#define ROTATE_BORDER 0x54719e
+#define ROTATE_BORDER_PRESSED 0x7fa3d1
 
 LV_FONT_DECLARE(ui_font_settings_zh_24);
 
@@ -68,22 +72,35 @@ static lv_obj_t *bright_sun;
 static lv_obj_t *rotate_label;
 static lv_obj_t *rotate_hint;
 static lv_style_t flat_styles[2];
+static lv_style_t rotate_style;
+static lv_style_t rotate_style_pressed;
 static bool flat_styles_ready;
 
 /* 共享纯色样式，省去重复的对象局部样式与圆角遮罩。 */
 static void flat_rect(lv_obj_t *obj, unsigned index)
 {
     if (!flat_styles_ready) {
-        const uint32_t colors[] = {PANEL_BG, 0x182638};
+        const uint32_t colors[] = {PANEL_BG, ROTATE_BG};
         for (unsigned i = 0; i < sizeof(colors) / sizeof(colors[0]); ++i) {
             lv_style_init(&flat_styles[i]);
             lv_style_set_bg_color(&flat_styles[i], lv_color_hex(colors[i]));
             lv_style_set_bg_opa(&flat_styles[i], LV_OPA_COVER);
         }
+        /* 旋转按钮描边：radius=0 的矩形描边不走圆角遮罩，不增加旋转时的内存压力。 */
+        lv_style_init(&rotate_style);
+        lv_style_set_border_width(&rotate_style, 2);
+        lv_style_set_border_color(&rotate_style, lv_color_hex(ROTATE_BORDER));
+        lv_style_init(&rotate_style_pressed);
+        lv_style_set_bg_color(&rotate_style_pressed, lv_color_hex(ROTATE_BG_PRESSED));
+        lv_style_set_border_color(&rotate_style_pressed, lv_color_hex(ROTATE_BORDER_PRESSED));
         flat_styles_ready = true;
     }
     lv_obj_remove_style_all(obj);
     lv_obj_add_style(obj, &flat_styles[index], 0);
+    if (index == 1) {
+        lv_obj_add_style(obj, &rotate_style, 0);
+        lv_obj_add_style(obj, &rotate_style_pressed, LV_STATE_PRESSED);
+    }
 }
 
 /* 旋转与设置页 overlay 的交接：overlay 是不透明全屏（480x480），旋转时的整屏
