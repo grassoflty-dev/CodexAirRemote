@@ -1,7 +1,8 @@
 /*
  * 全屏功能页：从主界面顶部下划进入，从功能页底部上划退出。
- * 左侧为旋转按钮，右侧为底部向上填充的亮度条，触摸位置直接映射到亮度。
- * 亮度触摸区止于 y=410，退出手势从 y>=420 开始，互不干扰。
+ * 左右两列等宽：左列整高旋转按钮，右列为底部向上填充的亮度条，
+ * 触摸位置直接映射到亮度。亮度触摸区止于 y=410，退出手势从 y>=420
+ * 开始，互不干扰。
  *
  * The widgets are built lazily on the first open and then reused: the normal
  * page stays as light as before for the LVGL pool, which matters because the
@@ -28,13 +29,18 @@ static const char *TAG = "settings";
 #define PANEL_W 480
 #define PANEL_H 480
 
-/* Brightness hot area (the whole rectangle reacts) and the visual track. */
-#define BRIGHT_X1 300
+/* 两列等宽（各 180 px，左右边距 24 px，中间间隙 72 px），
+ * 旋转按钮与亮度轨同顶同底（y 100..400）。 */
+#define ROTATE_X 24
+#define ROTATE_Y 100
+#define COLUMN_W 180
+#define COLUMN_H 300
+#define BRIGHT_X1 276
 #define BRIGHT_Y1 90
 #define BRIGHT_X2 456
 #define BRIGHT_Y2 410
-#define TRACK_X1 324
-#define TRACK_X2 432
+#define TRACK_X1 312
+#define TRACK_X2 420
 #define TRACK_Y1 100
 #define TRACK_Y2 400
 #define TRACK_RADIUS 24
@@ -266,8 +272,8 @@ static void panel_build(void)
 
     lv_obj_t *rotate = lv_button_create(overlay);
     flat_rect(rotate, 1);
-    lv_obj_set_size(rotate, 150, 96);
-    lv_obj_set_pos(rotate, 24, 120);
+    lv_obj_set_size(rotate, COLUMN_W, COLUMN_H);
+    lv_obj_set_pos(rotate, ROTATE_X, ROTATE_Y);
     lv_obj_add_event_cb(rotate, rotate_clicked_cb, LV_EVENT_SHORT_CLICKED, NULL);
     rotate_label = lv_label_create(rotate);
     lv_label_set_text_static(rotate_label, "旋转\n0度");
@@ -276,8 +282,11 @@ static void panel_build(void)
     lv_obj_set_style_text_align(rotate_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(rotate_label);
 
-    /* 旋转失败/内存不足时的可见提示（默认空）。 */
-    rotate_hint = panel_label(overlay, "", &ui_font_settings_zh_24, 0xe5534b, 24, 226);
+    /* 旋转失败/内存不足时的可见提示（默认空），上下两列下方居中。 */
+    rotate_hint = panel_label(overlay, "", &ui_font_settings_zh_24, 0xe5534b, 24, 408);
+    lv_obj_set_width(rotate_hint, PANEL_W - 48);
+    lv_obj_set_style_text_align(rotate_hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_clear_flag(rotate_hint, LV_OBJ_FLAG_CLICKABLE);
 
     /* 亮度条画在较宽的触摸区内；太阳图标不拦截拖动。 */
     bright_hot = lv_obj_create(overlay);
