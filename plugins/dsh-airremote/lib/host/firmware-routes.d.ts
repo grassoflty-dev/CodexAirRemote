@@ -3,7 +3,7 @@
  *
  * 插件包里带一份从 0x0 整体烧写的合并镜像（`firmware/codex_air_remote-merged.bin`）
  * 和它的描述文件（`firmware/manifest.json`），由 `scripts/bundle-firmware.mjs` 在开发机生成。
- * 浏览器端用 Web Serial 把镜像流式写进板子，host 只负责静态下发：
+ * host 只负责静态下发镜像；停止点烧录后，宿主侧用 esptool-js 直接烧录（见 flash-service.ts）：
  *
  *  - `GET /airremote/firmware/manifest` → manifest.json（缺少 / 损坏 → 503）
  *  - `GET /airremote/firmware/image`    → 合并镜像，**流式**读盘（不 readFile 进内存）

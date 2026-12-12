@@ -155,7 +155,7 @@ export async function apply(ctx: Context, config: AirRemoteHostConfigOverrides =
 
   /**
    * 内置固件下发：`GET /airremote/firmware/manifest` + `GET /airremote/firmware/image`
-   * （前端用 Web Serial 把镜像写进板子），以及串口锁 `/airremote/serial-state`、
+   * （停止点烧录后宿主直接烧录，见 flash 路由），以及串口锁 `/airremote/serial-state`、
    * `/airremote/serial-hold`。
    *
    * 固件文件是 `scripts/bundle-firmware.mjs` 在开发机生成的，运行时只读。
