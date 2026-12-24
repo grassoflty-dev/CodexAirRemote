@@ -1,4 +1,8 @@
-# Windows 辅助程序（legacy / 已退役）
+# Windows 工具
+
+当前 Codex 开发版入口为 [host/thread_bridge.ps1](host/thread_bridge.ps1)，配套 [AirRemoteAudio.cs](host/AirRemoteAudio.cs) 负责音频解码。使用 Windows PowerShell 5.1 和已登录的 Codex 桌面版即可运行，详见[启动说明](../README.md#codex-开发版)。
+
+## 旧版 Windows 辅助程序
 
 > **⚠️ Legacy（已退役）**：本目录是旧的 **Codex 语音 / VB-CABLE / UIA** 辅助程序，不再作为交付路径维护。
 > 新主路径是 DSH 插件 [`plugins/dsh-airremote`](../plugins/dsh-airremote/README.md)：开发板语音直连 DSH、本地 whisper 转写写草稿，不经 VB-CABLE；设计见 [`docs/plugin-dsh-airremote.md`](../docs/plugin-dsh-airremote.md)。

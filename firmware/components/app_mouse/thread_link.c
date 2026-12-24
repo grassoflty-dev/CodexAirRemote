@@ -275,6 +275,10 @@ bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_
         memcpy(handles, param->add_attr_tab.handles, sizeof(handles));
         esp_ble_gatts_start_service(handles[SERVICE]);
     }
+    else if (event == ESP_GATTS_START_EVT)
+    {
+        ESP_LOGI("threads", "Codex GATT service status=%d", param->start.status);
+    }
     else if (event == ESP_GATTS_READ_EVT)
     {
         read_value(interface, param);

@@ -57,7 +57,9 @@ void app_main(void)
 
     mouse_ready = bus_status == ESP_OK && mouse_init() == ESP_OK;
     log_heap("imu");
-    if (bus_status == ESP_OK && board_audio_init() != ESP_OK)
+    bool mic_ready = bus_status == ESP_OK && board_audio_init() == ESP_OK && board_microphone() != NULL;
+
+    if (!mic_ready)
     {
         ESP_LOGW(TAG, "Board microphone unavailable");
     }
@@ -81,10 +83,10 @@ void app_main(void)
 
     app_ui_set_capabilities(mouse_ready, ble_ready);
     bool ui_ready = app_ui_init(display);
-    unsigned flags = (mouse_ready ? 1 : 0) | (ble_ready ? 2 : 0);
+    unsigned flags = (mouse_ready ? 1 : 0) | (ble_ready ? 2 : 0) | (mic_ready ? 4 : 0);
     provision_report_board(ui_ready ? flags : 0);
-    ESP_LOGI(TAG, "AIRREMOTE UI READY; IMU=%d BLE=%d PMIC=%d",
-             mouse_ready, ble_ready, board_battery_connected());
+    ESP_LOGI(TAG, "AIRREMOTE UI READY; IMU=%d BLE=%d MIC=%d PMIC=%d",
+             mouse_ready, ble_ready, mic_ready, board_battery_connected());
     log_heap("ui");
 }
 

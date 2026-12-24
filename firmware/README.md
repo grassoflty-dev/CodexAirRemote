@@ -1,10 +1,6 @@
 # ESP32-C6 固件
 
-`firmware/` 是 Codex Air Remote 的板端工程，目标硬件为微雪 **ESP32-C6-Touch-AMOLED-2.16**（电池款），使用 **ESP-IDF 5.5.5** 构建。固件提供 480×480 触屏界面、蓝牙 HID 空中鼠标、Wi-Fi + HTTPS/WebSocket 语音通道和 USB Serial/JTAG 配网。Windows 侧程序见 [../windows/README.md](../windows/README.md)，S3 迁移细节见 [../docs/firmware-c6-migration.md](../docs/firmware-c6-migration.md)。
-
-> **状态**：ESP-IDF 5.5.5 编译干净（应用镜像约 2.3 MB，8 MB 应用分区占用约 28%），已实测到 `AR1 READY 7`、显示/触摸/PMU/音频/IMU 正常，语音链路已验证到
-> `UDP 发现 → TLS 1.2 → WebSocket → AUTH/READY2 → CAPTURE/GO → 麦克风 PCM 帧`。2026-11-09 代码轮修复了 **BLE HID 从不广播**的根因（缺少 GATTS 回调注册）并加固了按键/释放逻辑、语音会话的 Wi-Fi 省电模式；
-> 这些改动与 A/B 按键、空中鼠标的手感仍需接板实测确认，逐项步骤见 [`docs/pending-hardware-validation.md`](../docs/pending-hardware-validation.md)。
+目标板为微雪 **ESP32-C6-Touch-AMOLED-2.16**，使用 ESP-IDF 5.5.5。当前源码提供 Codex 会话列表、板载麦克风、无线鼠标、时钟和屏幕设置。Windows 端使用 [Codex 桥接脚本](../windows/host/thread_bridge.ps1)，操作见[仓库首页](../README.md#codex-开发版)。本页保留旧版 DSH 和 Wi-Fi 语音的历史记录。
 
 ## 目标板
 
@@ -24,16 +20,12 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `main/app_main.c` | UI 布局、四个触摸按钮、状态文字、亮度与电量刷新、初始化顺序 |
-| `main/air_mouse.c` | QMI8658 采集、静止校准、姿态解算、灵敏度/死区/方向 |
-| `main/ble_mouse.c` | Bluedroid BLE HID 鼠标、广播、配对与重连 |
-| `main/voice.c` | Wi-Fi STA、UDP 发现、TLS WebSocket、录音与协议状态机 |
-| `main/provision.c` | USB Serial/JTAG 命令行配网，Wi-Fi 配置存 NVS |
-| `main/CMakeLists.txt` | 源文件、依赖组件、内嵌证书/密钥/令牌 |
+| `main/app_main.c` | 初始化总线、RTC、IMU、音频、显示、BLE 和 UI，报告就绪状态 |
+| `components/app_ui/` | 主页、无线鼠标页、会话列表、操作页、设置和待机时钟 |
+| `components/app_mouse/` | 陀螺仪、BLE HID、会话 GATT 和板载录音 |
+| `components/app_provision/` | USB Serial/JTAG 校时、时区和就绪查询 |
+| `components/bsp_board/` | I2C、SH8601、CST9217、AXP2101 和 ES7210 |
 | `main/idf_component.yml` | 托管组件清单 |
-| `components/bsp_port/` | I2C、SH8601 QSPI 显示、CST9217 触摸、AXP2101 电源（XPowersLib）、ES8311/ES7210 音频 |
-| `components/bsp_app/` | `esp_lv_adapter` + LVGL 9 移植、显示/触摸注册、锁 |
-| `components/board/` | 对 `main/` 暴露的 C 接口：`board_init`、`board_display`、`board_lock`、`board_i2c_bus`、`board_set_brightness`、`board_battery_*`、`board_microphone` |
 | `components/codec_board/` | 来自 Espressif 的 ES8311/ES7210 初始化组件（Vendor 化） |
 | `docs/reference/esp_hid_device_example/` | ESP-IDF BLE HID 设备示例，仅作接口参考 |
 | `Build.ps1` | 激活 ESP-IDF → 准备配对材料 → `idf.py build` → 生成发布清单 |
@@ -55,7 +47,7 @@
 | `waveshare/qmi8658` | 2.0.2 | IMU 驱动 |
 | `espressif/esp_codec_dev` | 1.4.0 | ES8311/ES7210 统一音频接口 |
 
-托管组件由组件管理器在首次构建时下载；实际版本锁定在 `dependencies.lock`。内置组件（`bsp_port`、`bsp_app`、`board`、`codec_board`）随仓库提供，不依赖网络。
+托管组件由组件管理器在首次构建时下载；实际版本锁定在 `dependencies.lock`。内置组件（`bsp_board`、`codec_board`）随仓库提供，不依赖网络。
 
 ## 构建
 
@@ -92,7 +84,19 @@ VS Code 中打开 `firmware` 根后可用任务：
 
 ## 烧录
 
-推荐用 DSH **设置 → Air remote → 扫描设备 → 开始烧录**。维护者先备份 NVS；不论使用插件还是开发工具，都按上表四段写入，不能用合并镜像从 `0x0` 整片写入。电脑无需开启热点或改变联网方式。
+在 ESP-IDF 5.5.5 PowerShell 中运行以下命令。串口号每次连接可能改变，按 USB VID/PID 识别。已装相同分区表的 C6 板只需更新 App，先备份两个 NVS 分区。
+
+```powershell
+$ports = @(Get-CimInstance Win32_SerialPort | Where-Object PNPDeviceID -Match 'VID_303A&PID_1001')
+if ($ports.Count -ne 1) { throw '请只连接一块目标开发板' }
+$port = $ports[0].DeviceID
+$backup = Join-Path $env:LOCALAPPDATA ("CodexAirRemote-nvs-" + (Get-Date -Format yyyyMMdd-HHmmss) + ".bin")
+python -m esptool --chip esp32c6 -p $port read_flash 0x9000 0x104000 $backup
+if ($LASTEXITCODE -ne 0 -or (Get-Item $backup).Length -ne 0x104000) { throw 'NVS 备份失败' }
+idf.py -C firmware -p $port app-flash
+```
+
+首次安装或确认需要更新分区布局时，使用 `idf.py -C firmware -p $port flash`。烧录后检查串口 `AR1?` 返回的标志位，另用 Windows 桥接脚本的 `-Probe` 检查 GATT 服务。NVS 备份含设备凭据，只留在本机。
 
 板端没有硬件复位键。无法进入下载模式时，按住 BOOT 后重新上电，再松开 BOOT。
 
@@ -137,7 +141,7 @@ VS Code 中打开 `firmware` 根后可用任务：
 后三条源码仍在（`AR1S`/`AR1S TAP`/`AR1B` 由 `APP_UI_STANDBY_TEST_HOOK` 控制，发布版固定为 `0`；
 `AR1V` 的处理分支已从 `provision.c` 删除），需要时改宏重编即可恢复其中前三条。
 
-- `<flags>` 是位掩码：bit0 = IMU 就绪，bit1 = BLE 就绪，bit2 = 语音就绪；`7` 表示全部就绪，`0` 表示板级初始化失败。
+- `<flags>` 是位掩码：bit0 = IMU 就绪，bit1 = BLE 就绪，bit2 = 板载麦克风就绪；`7` 表示全部就绪，`0` 表示板级初始化失败。
 - **RTC 存的是 UTC**：`AR1T` 写入什么就是什么，不做任何时区换算。屏幕显示 = RTC 里的 UTC + `AR1Z` 偏移（默认 `480` = UTC+8，存于 NVS namespace `airremote_time`、key `tz_min`）。**换时区只需重发 `AR1Z`，不用重发时间**；反过来说，改时区偏移不会改变已经写进 RTC 的绝对时间。
 - `AR1T` 参数是无符号十进制、范围 2024–2099（之外回 `AR1T ERR`）；`AR1Z` 是全范围 -720…+840 的有符号十进制（越界回 `AR1Z ERR`）。
 - 时区换算只在 `components/rtc_board/rtc_board.c` 一处（默认值 `RTC_TZ_DEFAULT_MIN`，读回偏移 `s_tz_minutes`）；系统时钟 `time()` 始终是 UTC。
@@ -146,9 +150,13 @@ VS Code 中打开 `firmware` 根后可用任务：
 - 配置保存在 NVS namespace `airremote`、key `wifi`，内容为 `wifi_sta_config_t`；重新配网会覆盖。
 - Windows 的 `flash.py` 会反复发送 `AR1?` 直到收到 `AR1 READY 7 ...`，因此烧录后必须保证 IMU、BLE、语音三路都初始化成功。
 
-配网信息只在下次点 Voice 时使用，写入后无需重启。
+配网信息用于旧版 Wi-Fi 语音。Codex 开发版通过 BLE 传输音频。
 
-## 运行时与界面
+## Codex 开发版运行时
+
+设备启动后初始化 NVS、USB、I2C、RTC、IMU、音频、显示和 BLE，再创建界面。主页有 Codex 和 Mouse 两个入口。Codex 页通过 `thread_link.c` 交换会话请求及标题图像，`thread_mic.c` 采集 ES7210 录音。鼠标页由 `air_mouse.c` 和 `ble_mouse.c` 处理移动与点击。设置和待机由 `app_ui` 管理。
+
+## 以下为旧版固件运行记录
 
 `app_main` 的初始化顺序（受 512 KB 无 PSRAM 约束，顺序不能随意调整）：
 
@@ -305,9 +313,9 @@ BLE 起来后内部堆碎片化，16 KB 连续块拿不到，`audio_open()` 直�
 
 ## 安全
 
-- 构建出的 `codex_air_remote.bin` 内含本机 TLS 私钥与配对令牌；不要提交、上传或跨机器复用。换机器后重新生成材料并重刷板端与 Windows 程序。
+- 设备身份保存在 NVS，禁止上传 NVS 和整片 Flash 备份。
 - `firmware/build/`、`firmware/managed_components/`、`firmware/sdkconfig` 都是生成内容，已在 `.gitignore` 中。
-- 固件不包含云端凭证，也不直接调用 Codex 服务；语音只通过局域网送到 Windows，由辅助程序交给桌面听写。
+- 板端通过蓝牙传送录音，由 Windows 的 Codex 桥接脚本提交到选定会话。
 
 ## 工程结构（官方布局 + env 分离）
 
@@ -318,7 +326,8 @@ firmware/
 └─ components/
    ├─ bsp_board/         # 板级：显示/触摸/PMU/IMU/音频编解码适配（含 board_pins.h）
    ├─ app_mouse/         # QMI8658 陀螺仪 + BLE HID 鼠标
-   ├─ app_voice/         # TLS/WSS 语音链路、单播发现、录音/推流
+   ├─ app_ui/            # 主页、会话、鼠标、设置、待机
+   ├─ app_voice/         # 旧版 TLS/WSS 语音代码
    ├─ app_provision/     # USB Serial/JTAG 配网与串口命令
    ├─ app_busy/          # 「板子正被某功能占用」的位掩码（待机计时只在这里放行）
    ├─ rtc_board/         # PCF85063A 实时时钟（I2C 0x51）与本地时间格式化
@@ -339,7 +348,7 @@ env/                     # 环境配置（gitignore）：ESP-IDF 5.5.5 + 工具�
 | BLE HID（GATTS 回调、CCC 就绪、按键对账、release/resume） | `app_mouse` | `ble_mouse.c`、`ble_mouse.h` |
 | LVGL UI（状态/Gyro/Voice/A/B、亮度息屏、左上角时钟、待机页） | `app_ui` | `components/app_ui/app_ui.c`、`components/app_ui/fonts/ui_font_standby_160.c` |
 | 功能占用（语音/陀螺仪/串口命令，待机计时的唯一开关） | `app_busy` | `components/app_busy/app_busy.c`、`include/app_busy.h` |
-| 语音链路（TLS1.2/WSS、单播发现、WIFI_PS_NONE、PCM 帧） | `app_voice` | `voice.c`、`voice.h` |
+| 会话和录音 | `app_mouse` / `app_ui` | `thread_link.c`、`thread_mic.c`、`thread_panel.c` |
 | 配网 / 串口命令（`AR1?` / `AR1W` / `AR1T` / `AR1Z`） | `app_provision` | `provision.c`、`provision.h` |
 | 音频编解码（ES8311/ES7210、I2S TDM） | `bsp_board`/`codec_board` | `codec_bsp.cpp`、`codec_board/` |
 
@@ -351,7 +360,7 @@ env/                     # 环境配置（gitignore）：ESP-IDF 5.5.5 + 工具�
 ```powershell
 . .\env\activate.ps1
 idf.py -C firmware build
-idf.py -C firmware -p COM3 flash monitor
+idf.py -C firmware -p $port monitor
 ```
 
 - VS Code：用 ESP-IDF 扩展打开 `firmware/` 作为工程，`idf.eimIdfJsonPath` 指向 `env/eim_idf.json`，`idf.currentSetup` 选择 env 的 setup。

@@ -4,7 +4,9 @@
 
 主页提供 Codex 和 Mouse 两个独立入口。Codex 使用开发板的 ES7210 麦克风，经加密蓝牙把录音送到 Windows。桥接程序在内存中解码音频，点击 Send 后才调用已登录的 Codex App Server 实时语音接口。语音理解由 Codex 云端完成，无需本地语音模型、Python 或虚拟声卡。下方 DSH 安装说明仅适用于此前发布的插件和配套固件。
 
-使用本仓库构建的 C6 固件，配对 Codex Air Remote，打开已登录的 Codex 桌面版。在仓库根目录运行以下命令，保持桥接窗口打开。
+在新电脑上安装 [ESP-IDF 5.5.5](https://github.com/espressif/esp-idf/releases/tag/v5.5.5) 和 [Codex 桌面版](https://developers.openai.com/codex/app/)。从 ESP-IDF PowerShell 在仓库根目录执行 `idf.py -C firmware build`，再按[固件指南](firmware/README.md#烧录)烧录。组件版本由 `firmware/dependencies.lock` 锁定。
+
+Windows 蓝牙配对 Codex Air Remote 后，打开已登录的 Codex 桌面版。在仓库根目录运行以下命令，保持桥接窗口打开。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\host\thread_bridge.ps1
@@ -30,7 +32,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\host\thread_br
 2. 在 **Plugins → Installed** 确认插件启用。用数据线连接板子，打开 **设置 → Air remote**，点击**扫描设备**。确认目标板与内置固件版本后再烧录。
 3. 在同一页可设置开发板时间与时区。固件分四段写入，保留 NVS 中的蓝牙配对、Wi-Fi 配网和时区。不要将合并镜像从 `0x0` 整片写入。
 
-**Discover：插件 `0.5.10` / 固件 `0.7.6`。** 旧版内嵌语音凭据已作废：请更新开发板固件，然后在 **设置 → Air remote → 语音设备配对** 执行 **USB 配对**。新版在板上生成独立凭据，不要回刷历史安装包。详见[安装与发布指南](docs/plugin-install-and-publish.md)。
+**Discover：插件 `0.5.11` / 固件 `0.7.6`。** 旧版内嵌语音凭据已作废：请更新开发板固件，然后在 **设置 → Air remote → 语音设备配对** 执行 **USB 配对**。新版在板上生成独立凭据，不要回刷历史安装包。详见[安装与发布指南](docs/plugin-install-and-publish.md)。
 
 ## 仓库结构
 
@@ -39,7 +41,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\host\thread_br
 | [DSH 插件](plugins/dsh-airremote/README.md) | USB 烧录及校时、板端语音直连、虚拟麦克风；分发包内含预构建插件代码与固件镜像 |
 | [ESP32-C6 固件](firmware/README.md) | 板级驱动、480×480 触屏 UI、待机时钟、BLE HID 鼠标、语音通道；使用 ESP-IDF 5.5.5 |
 | [开发进度](docs/开发进度.md) | 当前状态、真机验证和历史故障记录 |
-| [旧 Windows 辅助程序](windows/README.md) | **已退役**，保留历史源代码，不参与当前构建、安装或配网流程 |
+| [Windows 桥接工具](windows/host/thread_bridge.ps1) | Codex 会话、蓝牙和云端语音，配套解码器为 `AirRemoteAudio.cs` |
+| [旧 Windows 辅助程序](windows/README.md) | 历史代码 |
 
 `firmware/` 是唯一活动固件，面向 **ESP32-C6、16 MB Flash、SH8601 480×480 AMOLED、CST9217 触摸**。引脚和迁移记录见 [C6 迁移说明](docs/firmware-c6-migration.md)。S3 工程不随仓库分发。
 
@@ -56,7 +59,7 @@ idf -C firmware build
 npm --prefix plugins/dsh-airremote run check:firmware
 ```
 
-完整流程（构建、打包、真机验收和更新索引）见[维护者指南](docs/plugin-install-and-publish.md#维护者从源码构建与打包)。[开发环境说明](docs/development-environment.md)记录了 ESP-IDF 及工具来源。构建缓存、串口日志、凭据和板上数据备份不随包分发。
+旧版 DSH 插件发布流程见[维护者指南](docs/plugin-install-and-publish.md#维护者从源码构建与打包)。[开发环境说明](docs/development-environment.md)记录了 ESP-IDF 及工具来源。构建缓存、串口日志、凭据和板上数据备份不随包分发。
 
 ## 许可证
 
