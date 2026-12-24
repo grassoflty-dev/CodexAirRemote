@@ -38,6 +38,7 @@ static qmi8658_dev_t imu;
 static atomic_bool requested, calibrated, failed, held;
 static bool available;
 static atomic_uint requested_buttons, mode_generation;
+static atomic_bool buttons_enabled;
 static QueueHandle_t button_events;
 
 static vec add(vec a, vec b) { return (vec){a.x+b.x, a.y+b.y, a.z+b.z}; }
@@ -193,7 +194,18 @@ static void mouse_task(void *unused)
             release_pending = true;
             release_retry_at = 0;
         }
-        if (!running) continue;
+        if (!running)
+        {
+            uint8_t buttons;
+
+            if (atomic_load(&buttons_enabled) && xQueuePeek(button_events, &buttons, 0) == pdTRUE &&
+                ble_mouse_report(buttons, 0, 0))
+            {
+                sent_buttons = buttons;
+                xQueueReceive(button_events, &buttons, 0);
+            }
+            continue;
+        }
 
         bool ready = false;
         qmi8658_data_t sample;
@@ -363,10 +375,24 @@ void mouse_stop(void)
     if (atomic_exchange(&held, false)) app_busy_release(APP_BUSY_GYRO);
 }
 
+void mouse_set_buttons_enabled(bool enabled)
+{
+    atomic_store(&buttons_enabled, enabled);
+    if (!enabled)
+    {
+        atomic_store(&requested_buttons, 0);
+        atomic_fetch_add(&mode_generation, 1);
+    }
+}
+
 void mouse_button(uint8_t button, bool pressed)
 {
     if (!button_events) return;
-    if (pressed && (!atomic_load(&requested) || !atomic_load(&calibrated) || !ble_mouse_connected())) return;
+    if (pressed && (!atomic_load(&buttons_enabled) || !ble_mouse_connected() ||
+                    (atomic_load(&requested) && !atomic_load(&calibrated))))
+    {
+        return;
+    }
     unsigned previous = pressed ? atomic_fetch_or(&requested_buttons, button) :
                                   atomic_fetch_and(&requested_buttons, ~(unsigned)button);
     uint8_t current = pressed ? previous | button : previous & ~button;

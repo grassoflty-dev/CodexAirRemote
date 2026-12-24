@@ -21,7 +21,8 @@ enum
     THREAD_ERROR = 4,
     THREAD_STALE = 8,
     THREAD_RECORDING = 16,
-    THREAD_UNCHANGED = 32
+    THREAD_UNCHANGED = 32,
+    THREAD_UNCONFIRMED = 64
 };
 
 typedef struct
@@ -39,6 +40,9 @@ typedef struct
     uint8_t bitmap[THREAD_BITMAP_BYTES];
 } thread_page_t;
 
+bool thread_link_audio_ready(void);
+bool thread_link_audio(void *data, uint16_t length);
+uint32_t thread_link_id(void);
 void thread_link_init(void);
 bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_ble_gatts_cb_param_t *param);
 void thread_link_request(uint8_t command, uint16_t page, uint8_t row);

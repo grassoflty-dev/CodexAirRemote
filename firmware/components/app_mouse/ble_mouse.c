@@ -7,6 +7,7 @@
 #include "esp_check.h"
 #include "esp_gap_ble_api.h"
 #include "esp_gatts_api.h"
+#include "esp_gatt_common_api.h"
 #include "esp_hidd.h"
 #include "esp_hidd_gatts.h"
 #include "esp_log.h"
@@ -521,6 +522,10 @@ esp_err_t ble_mouse_init(void)
     if ((err = esp_hidd_dev_init(&hid_config, ESP_HID_TRANSPORT_BLE, hid_event, &device)) != ESP_OK) {
         ESP_LOGE(TAG, "HID init failed: %s", esp_err_to_name(err));
         goto fail;
+    }
+    if (esp_ble_gatt_set_local_mtu(247) != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Unable to set GATT MTU");
     }
     thread_link_init();
     const esp_timer_create_args_t fallback_args = {

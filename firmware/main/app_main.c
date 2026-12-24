@@ -57,6 +57,11 @@ void app_main(void)
 
     mouse_ready = bus_status == ESP_OK && mouse_init() == ESP_OK;
     log_heap("imu");
+    if (bus_status == ESP_OK && board_audio_init() != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Board microphone unavailable");
+    }
+    log_heap("audio");
 
     lv_display_t *display = NULL;
     if (bus_status == ESP_OK && board_display_start() == ESP_OK) {

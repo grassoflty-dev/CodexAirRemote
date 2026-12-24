@@ -2,7 +2,7 @@
 
 ## Codex 开发版
 
-当前源码将主页的 Voice 改为 Codex 会话列表。Windows 桌面端负责听写和转录，使用电脑选定的麦克风。板端经加密蓝牙传送操作请求和标题、状态图像。下方 DSH 安装说明仅适用于此前发布的插件和配套固件。
+主页提供 Codex 和 Mouse 两个独立入口。Codex 使用开发板的 ES7210 麦克风，经加密蓝牙把录音送到 Windows。桥接程序在内存中解码音频，点击 Send 后才调用已登录的 Codex App Server 实时语音接口。语音理解由 Codex 云端完成，无需本地语音模型、Python 或虚拟声卡。下方 DSH 安装说明仅适用于此前发布的插件和配套固件。
 
 使用本仓库构建的 C6 固件，配对 Codex Air Remote，打开已登录的 Codex 桌面版。在仓库根目录运行以下命令，保持桥接窗口打开。
 
@@ -10,10 +10,14 @@
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\host\thread_bridge.ps1
 ```
 
+- 点击 Mouse 进入无线鼠标页。Start Gyro 和 Stop Gyro 控制光标移动，A/B 分别为左键和右键，陀螺仪关闭时也能点击。点击左上角、从左边缘右滑或底部上滑返回首页，同时停止陀螺仪并释放按键。
 - 点击主页 Codex 进入列表。上下滑动或点击相邻标题移动选中项。点击中间标题请求桌面打开该会话并进入操作页。
 - 右滑或点击左上角返回上一级。录音时返回先撤销本次听写。列表右上角刷新会话顺序，当前三条状态约每 5 秒更新。
-- Dictate 开始听写，Send 请求转录并发送，Cancel 撤销当前录音。发送要求前台窗口、唯一标题和原录音控件都能核对。Check Codex 表示桌面操作失败或目标无法确认。
-- 脚本附加 `-Check` 可只读检查本地会话及标题渲染，附加 `-Probe` 可单独检查固件蓝牙服务。旧版固件没有该服务。
+- Dictate 启动板载录音，最长 60 秒。Cancel 丢弃缓存。Send 将完整录音送到选中会话的实时语音接口，使用文字回复。音频缺帧、会话忙或目标不匹配时停止发送。Check desktop 表示未收到确认，请查看桌面会话，避免重复提问。
+- 音频使用 16 kHz IMA ADPCM，蓝牙连接需协商至少 171 字节的 ATT MTU。Windows 端将其转换成 24 kHz 单声道 PCM16，调用实验性接口 `thread/realtime/start`、`thread/realtime/appendAudio` 和 `thread/realtime/stop`。
+- 脚本附加 `-Check` 可只读检查本地会话、标题渲染和实时语音接口，附加 `-Probe` 可单独检查固件蓝牙服务。旧版固件没有该服务。
+
+## 旧版 DSH 插件
 
 把微雪 **ESP32-C6-Touch-AMOLED-2.16** 变成 DeepSeek Harness（DSH）的无线语音输入设备和蓝牙空中鼠标。开发板经局域网 TLS/WSS 把麦克风音频送到 DSH；插件将音频交给 DSH 官方语音输入，转写结果进入会话草稿。USB 用于烧录和校时，不需要 VB-CABLE 或旧 Windows 辅助程序。
 

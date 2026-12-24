@@ -23,6 +23,7 @@ void app_ui_refresh_clock(void);
 
 /* True while the black standby page with the big clock is showing. */
 bool app_ui_standby_active(void);
+bool app_ui_mouse_opened(void);
 
 /* Unified RAM brightness, percent in 5..100 (default 60). One value for the
  * normal page AND the standby page: entering/leaving standby no longer changes

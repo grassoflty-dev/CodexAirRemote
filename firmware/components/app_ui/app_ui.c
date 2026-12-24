@@ -30,8 +30,11 @@ static lv_obj_t *date_label, *clock_label, *bt_label, *battery_label, *status_la
 static volatile unsigned mask_fail_count;
 /* 待机数字资源自检结果（0=未检查，1=全部字形都有像素）。 */
 static int standby_glyph_pixels_ok;
-static lv_obj_t *gyro_button, *threads_button;
-static lv_obj_t *a_button, *b_button, *a_hint, *b_hint;
+static lv_obj_t *gyro_button, *threads_button, *mouse_back, *gyro_caption;
+static bool mouse_page;
+static lv_point_t mouse_touch_start;
+static bool mouse_back_tracking, mouse_back_requested;
+static lv_obj_t *a_button, *b_button;
 static lv_obj_t *hint_panel, *hint_label;
 static bool mouse_active, mouse_ready, ble_ready;
 /* Transient status line. Empty in idle: the old "Tap a mode to begin" hint is
@@ -124,23 +127,89 @@ static void set_message(const char *text)
     mouse_message_until = text[0] ? lv_tick_get() + 3000 : 0;
 }
 
+static void hide_hint(void);
+
+bool app_ui_mouse_opened(void)
+{
+    return mouse_page;
+}
+
+static void set_mouse_page(bool open)
+{
+    if (!open)
+    {
+        mouse_stop();
+        mouse_active = false;
+        hide_hint();
+    }
+    mouse_page = open;
+    mouse_set_buttons_enabled(open);
+    lv_obj_set_hidden(threads_button, open);
+    lv_obj_set_hidden(mouse_back, !open);
+    lv_obj_set_hidden(date_label, open);
+    lv_obj_set_hidden(clock_label, open);
+    lv_obj_set_hidden(a_button, !open);
+    lv_obj_set_hidden(b_button, !open);
+    lv_obj_set_size(gyro_button, open ? 396 : 190, open ? 112 : 172);
+    lv_obj_align(gyro_button, LV_ALIGN_TOP_LEFT, open ? 42 : 266, open ? 150 : 168);
+    lv_label_set_text(gyro_caption, open ? "Start Gyro" : "Mouse");
+    note_activity();
+}
+
 static void mouse_clicked(lv_event_t *event)
 {
     note_activity();
-    if (mouse_active) {
+    if (!mouse_page)
+    {
+        set_mouse_page(true);
+    }
+    else if (mouse_active)
+    {
         mouse_stop();
         mouse_active = false;
-        set_message("Mouse stopped");
-    } else if (mouse_ready && ble_ready && mouse_start() == ESP_OK) {
+        hide_hint();
+    }
+    else if (mouse_ready && ble_ready && mouse_start() == ESP_OK)
+    {
         mouse_active = true;
-    } else {
+    }
+    else
+    {
         set_message("Mouse hardware unavailable");
+    }
+}
+
+static void mouse_back_touch(lv_event_t *event)
+{
+    lv_event_code_t code = lv_event_get_code(event);
+    lv_point_t end;
+
+    if (!mouse_page || standby_active)
+    {
+        return;
+    }
+    if (code == LV_EVENT_PRESSED)
+    {
+        lv_indev_get_point(touch_indev, &mouse_touch_start);
+        mouse_back_tracking = mouse_touch_start.x < 80 || mouse_touch_start.y >= 418;
+    }
+    else if (code == LV_EVENT_RELEASED && mouse_back_tracking)
+    {
+        lv_indev_get_point(touch_indev, &end);
+        mouse_back_tracking = false;
+        mouse_back_requested = (mouse_touch_start.x < 80 && mouse_touch_start.y < 110) ||
+                               (mouse_touch_start.x < 80 && end.x - mouse_touch_start.x > 65) ||
+                               (mouse_touch_start.y >= 418 && mouse_touch_start.y - end.y > 55);
     }
 }
 
 static void threads_clicked(lv_event_t *event)
 {
     note_activity();
+    if (mouse_page)
+    {
+        return;
+    }
     if (!ble_mouse_connected())
     {
         set_message("Connect Bluetooth");
@@ -159,10 +228,18 @@ static void action_touch(lv_event_t *event)
         note_activity();
         ESP_LOGI(TAG, "ui: %s touch, code %d", a ? "A" : "B", (int)code);
     }
-    if (mouse_active) {
+    if (mouse_page)
+    {
         uint8_t button = a ? MOUSE_LEFT : MOUSE_RIGHT;
-        if (code == LV_EVENT_PRESSED) mouse_button(button, true);
-        if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) mouse_button(button, false);
+
+        if (code == LV_EVENT_PRESSED)
+        {
+            mouse_button(button, true);
+        }
+        if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST)
+        {
+            mouse_button(button, false);
+        }
     }
 }
 
@@ -508,11 +585,9 @@ static void force_standby_step(void)
 {
     int64_t waited_ms;
 
-    if (mouse_active)
+    if (mouse_page)
     {
-        mouse_stop();
-        mouse_active = false;
-        ESP_LOGI(TAG, "standby: key stopped gyro mouse");
+        set_mouse_page(false);
     }
     thread_panel_close();
     /* The settings panel holds app_busy while it is open, so it has to be closed
@@ -558,6 +633,14 @@ static void render(lv_timer_t *timer)
     bool linked = ble_mouse_connected();
 
     thread_panel_tick();
+    if (mouse_back_requested)
+    {
+        mouse_back_requested = false;
+        if (mouse_page)
+        {
+            set_mouse_page(false);
+        }
+    }
 
 #if APP_UI_STANDBY_TEST_HOOK
     /* Console test hook: inject the same input-device press a finger makes. */
@@ -638,6 +721,10 @@ static void render(lv_timer_t *timer)
     } else if (standby_hold()) {
         note_activity();
     } else if (lv_tick_elaps(last_activity) >= UI_STANDBY_IDLE_MS) {
+        if (mouse_page)
+        {
+            set_mouse_page(false);
+        }
         thread_panel_close();
         enter_standby();
         return;
@@ -690,7 +777,7 @@ static void render(lv_timer_t *timer)
         mouse_message_until = 0;
     }
     const char *status = mouse_message;
-    bool mouse_controls = mouse_active && linked && mouse_calibrated();
+    bool mouse_controls = mouse_page && linked && mouse_ready && (!mouse_active || mouse_calibrated());
 
     if (mouse_active)
     {
@@ -698,10 +785,12 @@ static void render(lv_timer_t *timer)
     }
     update_label(status_label, status);
     lv_obj_set_state(gyro_button, LV_STATE_CHECKED, mouse_active);
-    lv_obj_set_state(gyro_button, LV_STATE_DISABLED, !mouse_ready || !ble_ready);
+    lv_obj_set_state(gyro_button, LV_STATE_DISABLED, mouse_page && (!mouse_ready || !ble_ready));
     lv_obj_set_state(threads_button, LV_STATE_DISABLED, !ble_ready);
-    update_label(a_hint, mouse_active ? "Left click" : "");
-    update_label(b_hint, mouse_active ? "Right click" : "");
+    if (mouse_page)
+    {
+        update_label(gyro_caption, mouse_active ? "Stop Gyro" : "Start Gyro");
+    }
     lv_obj_set_state(a_button, LV_STATE_DISABLED, !mouse_controls);
     lv_obj_set_state(b_button, LV_STATE_DISABLED, !mouse_controls);
 }
@@ -881,20 +970,27 @@ bool app_ui_init(lv_display_t *display)
     lv_obj_set_style_text_color(bt_label, lv_color_hex(0x55606e), 0);
     lv_obj_align_to(bt_label, battery_label, LV_ALIGN_OUT_LEFT_MID, -8, 0);
 
-    /* 480 x 480 AMOLED: two 150 px columns centred with a 96 px gutter. The
-     * grid moved down now that the BLE text line is gone. */
-    threads_button = make_button(screen, 42, 150, 0x844351);
-    gyro_button = make_button(screen, 288, 150, 0x266e84);
+    threads_button = make_button(screen, 24, 168, 0x844351);
+    gyro_button = make_button(screen, 266, 168, 0x266e84);
+    lv_obj_set_size(threads_button, 190, 172);
+    lv_obj_set_size(gyro_button, 190, 172);
     a_button = make_button(screen, 42, 300, 0x266e84);
     b_button = make_button(screen, 288, 300, 0x844351);
     mode_icon(threads_button, true);
     mode_icon(gyro_button, false);
     button_caption(threads_button, "Codex");
-    button_caption(gyro_button, "Gyro");
+    gyro_caption = button_caption(gyro_button, "Mouse");
     letter_icon(a_button, "A");
     letter_icon(b_button, "B");
-    a_hint = button_caption(a_button, "");
-    b_hint = button_caption(b_button, "");
+    button_caption(a_button, "Left click");
+    button_caption(b_button, "Right click");
+    mouse_back = lv_label_create(screen);
+    lv_label_set_text_static(mouse_back, LV_SYMBOL_LEFT);
+    lv_obj_set_style_text_font(mouse_back, &lv_font_montserrat_28, 0);
+    lv_obj_align(mouse_back, LV_ALIGN_TOP_LEFT, 24, 38);
+    lv_obj_set_hidden(mouse_back, true);
+    lv_obj_set_hidden(a_button, true);
+    lv_obj_set_hidden(b_button, true);
 
     lv_obj_set_scrollable(screen, false);
     lv_obj_set_press_lock(a_button, true);
@@ -987,6 +1083,8 @@ bool app_ui_init(lv_display_t *display)
             touch_indev = indev;
             lv_indev_add_event_cb(indev, touch_pressed, LV_EVENT_PRESSED, NULL);
             lv_indev_add_event_cb(indev, touch_pressed, LV_EVENT_CLICKED, NULL);
+            lv_indev_add_event_cb(indev, mouse_back_touch, LV_EVENT_PRESSED, NULL);
+            lv_indev_add_event_cb(indev, mouse_back_touch, LV_EVENT_RELEASED, NULL);
         }
     }
     if (!touch_indev) ESP_LOGW(TAG, "no pointer input device: standby wake by touch disabled");

@@ -500,7 +500,7 @@ static void panel_touch_cb(lv_event_t *event)
 
     if (!panel_open) {
         /* Never on the standby page: it owns the touch for its wake tap. */
-        if (app_ui_standby_active() || thread_panel_opened())
+        if (app_ui_standby_active() || thread_panel_opened() || app_ui_mouse_opened())
         {
             swipe_tracking = false;
             return;

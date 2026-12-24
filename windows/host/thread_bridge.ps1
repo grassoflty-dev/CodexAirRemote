@@ -1,4 +1,8 @@
-﻿param([switch] $Check, [switch] $ListDevices, [switch] $Probe)
+﻿param(
+    [switch] $Check,
+    [switch] $ListDevices,
+    [switch] $Probe
+)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime, System.Drawing
@@ -13,6 +17,10 @@ $target = $null
 $recording = $null
 $lastRequest = $null
 $lastPage = $null
+$voiceThread = $null
+$voiceAccepted = $false
+$voiceError = $false
+$pendingRead = $null
 
 function Wait-Result($operation, [type] $type)
 {
@@ -42,19 +50,52 @@ function Get-Board
     return $boards[0]
 }
 
+function Read-CodexMessage([int] $timeout)
+{
+    if (!$pendingRead)
+    {
+        $script:pendingRead = $server.StandardOutput.ReadLineAsync()
+    }
+    if (!$pendingRead.Wait($timeout))
+    {
+        return
+    }
+    $message = $pendingRead.Result
+    $script:pendingRead = $null
+    if (!$message)
+    {
+        throw 'Codex server unavailable'
+    }
+    $response = $message | ConvertFrom-Json
+    if ($voiceThread -and $response.params.threadId -eq $voiceThread)
+    {
+        if ($response.method -eq 'thread/realtime/error')
+        {
+            $script:voiceError = $true
+        }
+        if ($response.method -eq 'turn/started' -or
+            ($response.method -eq 'thread/realtime/transcript/done' -and $response.params.role -eq 'user'))
+        {
+            $script:voiceAccepted = $true
+        }
+    }
+    return $response
+}
+
 function Invoke-Rpc([string] $method, $params)
 {
     $script:sequence++
     $message = @{id = $sequence; method = $method; params = $params} | ConvertTo-Json -Compress -Depth 6
-    $server.StandardInput.WriteLine($message)
+    $bytes = $utf8.GetBytes($message + [Environment]::NewLine)
+    $server.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $server.StandardInput.BaseStream.Flush()
     do
     {
-        $line = $server.StandardOutput.ReadLineAsync()
-        if (!$line.Wait(5000) -or !$line.Result)
+        $response = Read-CodexMessage 10000
+        if (!$response)
         {
-            throw 'Codex server unavailable'
+            throw 'Codex server timed out'
         }
-        $response = $line.Result | ConvertFrom-Json
     } while ($response.id -ne $sequence)
     if ($response.error)
     {
@@ -72,8 +113,13 @@ function Start-Server
     $settings.RedirectStandardOutput = $true
     $settings.StandardOutputEncoding = $utf8
     $script:server = [Diagnostics.Process]::Start($settings)
-    $null = Invoke-Rpc 'initialize' @{clientInfo = @{name = 'airremote'; version = '1.0'}}
-    $server.StandardInput.WriteLine('{"method":"initialized","params":{}}')
+    $null = Invoke-Rpc 'initialize' @{
+        clientInfo = @{name = 'airremote'; version = '1.0'}
+        capabilities = @{experimentalApi = $true}
+    }
+    $bytes = $utf8.GetBytes('{"method":"initialized","params":{}}' + [Environment]::NewLine)
+    $server.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $server.StandardInput.BaseStream.Flush()
 }
 
 function Get-Threads
@@ -214,11 +260,122 @@ function Get-Page([int] $index)
     return @{flags = $flags; data = $bytes}
 }
 
-function Invoke-Control([int] $command, [int] $index)
+function Clear-Recording
 {
-    if ($recording -and $command -in 1, 2, 3)
+    if ($recording)
     {
-        throw 'Cancel the active recording first'
+        $recording.data.Dispose()
+        $script:recording = $null
+    }
+}
+
+function Receive-Audio($buffer)
+{
+    $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime]::FromBuffer($buffer)
+    try
+    {
+        $id = $reader.ReadUInt32()
+        $number = $reader.ReadUInt16()
+        $samples = $reader.ReadUInt16()
+        if (!$recording -or $id -ne $recording.id)
+        {
+            return
+        }
+        if ($recording.ended -or $number -ne $recording.next -or $number -gt 3000 -or $samples -notin 0, 320)
+        {
+            $recording.invalid = $true
+            return
+        }
+        if (!$samples)
+        {
+            $recording.ended = $true
+            return
+        }
+        $bytes = [byte[]]::new(160)
+        $reader.ReadBytes($bytes)
+        $recording.data.Write($bytes, 0, $bytes.Length)
+        $recording.next++
+    }
+    finally
+    {
+        $reader.Dispose()
+    }
+}
+
+function Send-Question($item)
+{
+    if (!$recording.ended -or $recording.invalid -or $recording.next -lt 5)
+    {
+        throw 'Incomplete board recording'
+    }
+    $pcm = [AirRemoteAudio]::Decode($recording.data.ToArray())
+    $current = (Invoke-Rpc 'thread/read' @{threadId = $item.id; includeTurns = $false}).thread
+    if ($current.id -ne $item.id -or $current.status.type -eq 'active' -or (Get-State $current) -in '回答中', '等待确认')
+    {
+        throw 'Selected Codex thread is busy or unavailable'
+    }
+    $resumed = (Invoke-Rpc 'thread/resume' @{threadId = $item.id}).thread
+    if ($resumed.id -ne $item.id)
+    {
+        throw 'Unexpected Codex thread'
+    }
+    $started = $false
+    $script:voiceThread = $item.id
+    $script:voiceAccepted = $false
+    $script:voiceError = $false
+    try
+    {
+        $null = Invoke-Rpc 'thread/realtime/start' @{
+            threadId = $item.id; outputModality = 'text'; transport = @{type = 'websocket'}
+            voiceSessionId = [guid]::NewGuid().ToString(); flushTranscriptTailOnSessionEnd = $true
+        }
+        $started = $true
+        for ($offset = 0; $offset -lt $pcm.Length; $offset += 9600)
+        {
+            if ($voiceError)
+            {
+                throw 'Codex realtime audio failed'
+            }
+            $length = [Math]::Min(9600, $pcm.Length - $offset)
+            $null = Invoke-Rpc 'thread/realtime/appendAudio' @{
+                threadId = $item.id
+                audio = @{
+                    data = [Convert]::ToBase64String($pcm, $offset, $length)
+                    numChannels = 1; sampleRate = 24000; samplesPerChannel = $length / 2
+                }
+            }
+        }
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        while (!$voiceAccepted -and !$voiceError -and $deadline.ElapsedMilliseconds -lt 5000)
+        {
+            $null = Read-CodexMessage 500
+        }
+    }
+    finally
+    {
+        try
+        {
+            if ($started)
+            {
+                $null = Invoke-Rpc 'thread/realtime/stop' @{threadId = $item.id}
+            }
+        }
+        finally
+        {
+            $script:voiceThread = $null
+        }
+    }
+    if ($voiceError)
+    {
+        throw 'Codex realtime audio failed'
+    }
+}
+
+function Invoke-Control([int] $command, [int] $index, [uint32] $id)
+{
+    if ($command -in 1, 6)
+    {
+        Clear-Recording
     }
     if ($command -eq 1)
     {
@@ -255,44 +412,42 @@ function Invoke-Control([int] $command, [int] $index)
     if ($command -eq 3)
     {
         $script:target = $null
-        $id = [guid]::Parse($item.id)
-        Start-Process -FilePath (Join-Path $root 'Codex.exe') -ArgumentList "codex://threads/$id"
+        $threadId = [guid]::Parse($item.id)
+        Start-Process -FilePath (Join-Path $root 'Codex.exe') -ArgumentList "codex://threads/$threadId"
         $script:target = $item.id
         return $reply
     }
-    $operation = @{4 = 'Start'; 5 = 'Send'; 6 = 'Cancel'}[$command]
-    if (!$operation -or ($command -eq 4) -eq [bool]$recording)
-    {
-        throw 'Invalid dictation state'
-    }
-    $options = @{Operation = $operation}
-    if ($recording)
-    {
-        $options.Window = $recording.window
-        $options.Recording = $recording.recording
-    }
-    if ($command -ne 6)
-    {
-        $current = @(Get-Threads | Where-Object name -eq $item.name)
-        if ($current.Count -ne 1 -or $current[0].id -ne $item.id)
-        {
-            throw 'Thread changed or title is ambiguous'
-        }
-        if (!$item.name)
-        {
-            throw 'Thread title is ambiguous'
-        }
-        $options.ExpectedTitle = $item.name
-    }
-    $result = & (Join-Path $PSScriptRoot 'dictation.ps1') @options | ConvertFrom-Json
     if ($command -eq 4)
     {
-        $script:recording = $result
+        Clear-Recording
+        $script:recording = @{
+            id = $id; threadId = $item.id; data = [IO.MemoryStream]::new()
+            next = 0; invalid = $false; ended = $false
+        }
         $reply.flags = 16
     }
-    else
+    elseif ($command -eq 5)
     {
-        $script:recording = $null
+        try
+        {
+            if (!$recording -or $recording.threadId -ne $item.id)
+            {
+                throw 'Recording is not bound to this thread'
+            }
+            Send-Question $item
+            if (!$voiceAccepted)
+            {
+                $reply.flags = 64
+            }
+        }
+        finally
+        {
+            Clear-Recording
+        }
+    }
+    elseif ($command -ne 6)
+    {
+        throw 'Unsupported command'
     }
     return $reply
 }
@@ -397,7 +552,7 @@ function Connect-Board
                 $script:lastRequest = $id
                 try
                 {
-                    $reply = Invoke-Control $command $index
+                    $reply = Invoke-Control $command $index $id
                 }
                 catch
                 {
@@ -406,15 +561,30 @@ function Connect-Board
                 }
                 Write-Reply $characteristic $id $reply
             }
-            $event = Wait-Event -SourceIdentifier CodexRequest -Timeout 5
-            if ($event)
+            do
             {
-                Remove-Event -EventIdentifier $event.EventIdentifier
-            }
+                $event = Wait-Event -SourceIdentifier CodexRequest -Timeout 5
+                $audio = $false
+                if ($event)
+                {
+                    $buffer = $event.SourceEventArgs.CharacteristicValue
+                    Remove-Event -EventIdentifier $event.EventIdentifier
+                    if ($buffer.Length -eq 168)
+                    {
+                        Receive-Audio $buffer
+                        $audio = $true
+                    }
+                }
+                elseif ($recording)
+                {
+                    Clear-Recording
+                }
+            } while ($audio)
         }
     }
     finally
     {
+        Clear-Recording
         if ($subscription)
         {
             Unregister-Event -SourceIdentifier CodexRequest
@@ -443,6 +613,7 @@ try
         Connect-Board
         return
     }
+    Add-Type -Path (Join-Path $PSScriptRoot "AirRemoteAudio.cs")
     Start-Server
     if ($Check)
     {
@@ -460,6 +631,12 @@ try
         {
             throw 'Empty title bitmap'
         }
+        $voices = (Invoke-Rpc 'thread/realtime/listVoices' @{}).voices
+        if (!$voices)
+        {
+            throw 'Codex realtime unavailable'
+        }
+        Write-Host 'Codex realtime API available'
         Write-Host "Codex threads: $($threads.Count), bitmap: $($page.data.Length) bytes"
         return
     }

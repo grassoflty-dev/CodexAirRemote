@@ -2,6 +2,7 @@
 #include "app_ui.h"
 #include "ble_mouse.h"
 #include "thread_link.h"
+#include "thread_mic.h"
 #include <stdlib.h>
 
 enum
@@ -18,6 +19,7 @@ static thread_page_t visible;
 static uint16_t page;
 static bool detail;
 static bool recording;
+static bool finishing;
 static bool return_after_cancel;
 static lv_obj_t *buttons[2];
 static uint32_t refreshed;
@@ -67,7 +69,10 @@ void thread_panel_close(void)
 {
     if (overlay)
     {
-        thread_link_request(recording ? THREAD_CANCEL : 0, page, 0);
+        thread_mic_stop(false);
+        thread_link_request(recording || pending == THREAD_START ? THREAD_CANCEL : 0, page, 0);
+        recording = false;
+        finishing = false;
         lv_obj_delete(overlay);
         overlay = NULL;
         tracking = false;
@@ -91,6 +96,18 @@ static void show_detail(bool enabled)
 
 static void request(uint8_t command)
 {
+    if (command == THREAD_SEND && recording)
+    {
+        finishing = true;
+        thread_mic_stop(true);
+        lv_label_set_text_static(header, "Finishing...");
+
+        return;
+    }
+    if (command == THREAD_CANCEL)
+    {
+        thread_mic_stop(false);
+    }
     pending = command;
     started = lv_tick_get();
     if (command == THREAD_REFRESH || command == THREAD_PAGE)
@@ -162,7 +179,7 @@ static void touch(lv_event_t *event)
         lv_indev_get_point(lv_indev_active(), &end);
         dx = end.x - start.x;
         dy = end.y - start.y;
-        if (pending && pending != THREAD_STATUS)
+        if (finishing || (pending && pending != THREAD_STATUS))
         {
             return;
         }
@@ -284,6 +301,21 @@ void thread_panel_tick(void)
         thread_panel_close();
         return;
     }
+    if (overlay && recording && !pending && !thread_mic_running())
+    {
+        if (finishing && !thread_mic_failed())
+        {
+            finishing = false;
+            recording = false;
+            request(THREAD_SEND);
+        }
+        else
+        {
+            finishing = false;
+            recording = false;
+            request(THREAD_CANCEL);
+        }
+    }
     if (overlay && !pending && visible.count && !recording && lv_tick_elaps(refreshed) >= 5000)
     {
         request(THREAD_STATUS);
@@ -292,12 +324,18 @@ void thread_panel_tick(void)
     {
         return;
     }
-    if (!ble_mouse_connected() || lv_tick_elaps(started) > 12000)
+    if (!ble_mouse_connected() || lv_tick_elaps(started) > (pending == THREAD_SEND ? 90000 : 12000))
     {
-        pending = 0;
+        if (pending == THREAD_START || pending == THREAD_CANCEL || pending == THREAD_SEND)
+        {
+            thread_mic_stop(false);
+            recording = false;
+            show_detail(true);
+        }
         refreshed = lv_tick_get();
-        thread_link_request(0, 0, 0);
-        lv_label_set_text(header, "Check PC bridge");
+        thread_link_request(pending == THREAD_START ? THREAD_CANCEL : 0, page, 0);
+        pending = 0;
+        lv_label_set_text_static(header, "Check PC bridge");
         return;
     }
     if (!thread_link_take(&visible))
@@ -316,6 +354,11 @@ void thread_panel_tick(void)
     else if (visible.flags & THREAD_ERROR)
     {
         return_after_cancel = false;
+        if (command == THREAD_SEND || command == THREAD_CANCEL)
+        {
+            recording = false;
+            show_detail(true);
+        }
         lv_label_set_text_static(header, "Check Codex");
     }
     else if (command == THREAD_OPEN)
@@ -325,11 +368,26 @@ void thread_panel_tick(void)
     else if (command >= THREAD_START && command <= THREAD_CANCEL)
     {
         recording = (visible.flags & THREAD_RECORDING) != 0;
+        if (recording && !thread_mic_start(thread_link_id()))
+        {
+            recording = false;
+            request(THREAD_CANCEL);
+            lv_label_set_text_static(header, "Mic unavailable");
+
+            return;
+        }
         show_detail(!return_after_cancel);
         if (!return_after_cancel)
         {
-            lv_label_set_text_static(header, recording ? "Recording" :
-                                     command == THREAD_SEND ? "Send requested" : "Cancelled");
+            if (visible.flags & THREAD_UNCONFIRMED)
+            {
+                lv_label_set_text_static(header, "Check desktop");
+            }
+            else
+            {
+                lv_label_set_text_static(header, recording ? "Recording" :
+                                         command == THREAD_SEND ? "Send requested" : "Cancelled");
+            }
         }
         return_after_cancel = false;
     }

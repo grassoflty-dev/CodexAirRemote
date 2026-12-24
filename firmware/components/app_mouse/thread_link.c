@@ -4,7 +4,9 @@
 #include "freertos/semphr.h"
 #include <string.h>
 
-#define APP_ID 0xa180
+#define APP_ID 0x4180
+
+_Static_assert(APP_ID <= ESP_APP_ID_MAX, "GATT app id");
 
 enum
 {
@@ -42,6 +44,8 @@ static esp_gatt_if_t profile = ESP_GATT_IF_NONE;
 static uint16_t handles[4];
 static uint16_t connection;
 static bool subscribed;
+static uint16_t mtu = 23;
+static bool congested;
 static StaticSemaphore_t storage;
 static SemaphoreHandle_t lock;
 static thread_request_t request;
@@ -50,6 +54,45 @@ static uint16_t received;
 static bool complete;
 
 _Static_assert(sizeof(thread_request_t) == 8, "request layout");
+
+uint32_t thread_link_id(void)
+{
+    uint32_t id;
+
+    xSemaphoreTake(lock, portMAX_DELAY);
+    id = request.id;
+    xSemaphoreGive(lock);
+
+    return id;
+}
+
+bool thread_link_audio_ready(void)
+{
+    bool ready;
+
+    if (!lock)
+    {
+        return false;
+    }
+    xSemaphoreTake(lock, portMAX_DELAY);
+    ready = subscribed && mtu >= 171;
+    xSemaphoreGive(lock);
+
+    return ready;
+}
+
+bool thread_link_audio(void *data, uint16_t length)
+{
+    bool ready;
+    uint16_t conn;
+
+    xSemaphoreTake(lock, portMAX_DELAY);
+    ready = subscribed && !congested && mtu >= length + 3;
+    conn = connection;
+    xSemaphoreGive(lock);
+
+    return ready && esp_ble_gatts_send_indicate(profile, conn, handles[VALUE], length, data, false) == ESP_OK;
+}
 
 void thread_link_init(void)
 {
@@ -142,7 +185,8 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     {
         return ESP_GATT_OK;
     }
-    if (offset != received || count > THREAD_ROWS || (flags & ~63) ||
+    if (offset != received || count > THREAD_ROWS || (flags & ~127) ||
+        (flags == THREAD_UNCONFIRMED && request.command != THREAD_SEND) ||
         (flags == THREAD_UNCHANGED && request.command != THREAD_STATUS) ||
         (count && (count != THREAD_ROWS || (flags & ~(THREAD_PREV | THREAD_NEXT)))) ||
         (request.command >= THREAD_OPEN && request.command != THREAD_STATUS && count) ||
@@ -239,10 +283,27 @@ bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_
     {
         write_value(interface, param);
     }
+    else if (event == ESP_GATTS_MTU_EVT || event == ESP_GATTS_CONGEST_EVT)
+    {
+        xSemaphoreTake(lock, portMAX_DELAY);
+        if (event == ESP_GATTS_MTU_EVT)
+        {
+            mtu = param->mtu.mtu;
+        }
+        else
+        {
+            congested = param->congest.congested;
+        }
+        xSemaphoreGive(lock);
+    }
     else if (event == ESP_GATTS_DISCONNECT_EVT)
     {
         xSemaphoreTake(lock, portMAX_DELAY);
         subscribed = false;
+        mtu = 23;
+        congested = false;
+        request.command = 0;
+        complete = false;
         xSemaphoreGive(lock);
     }
 
