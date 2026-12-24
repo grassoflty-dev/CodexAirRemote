@@ -271,34 +271,39 @@ function Clear-Recording
 
 function Receive-Audio($buffer)
 {
-    $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime]::FromBuffer($buffer)
+    $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod("FromBuffer").Invoke($null, @($buffer))
     try
     {
+        if ($reader.UnconsumedBufferLength -ne 168)
+        {
+            return $false
+        }
         $id = $reader.ReadUInt32()
         $number = $reader.ReadUInt16()
         $samples = $reader.ReadUInt16()
         if (!$recording -or $id -ne $recording.id)
         {
-            return
+            return $true
         }
         if ($recording.ended -or $number -ne $recording.next -or $number -gt 3000 -or $samples -notin 0, 320)
         {
             $recording.invalid = $true
-            return
+            return $true
         }
         if (!$samples)
         {
             $recording.ended = $true
-            return
+            return $true
         }
         $bytes = [byte[]]::new(160)
         $reader.ReadBytes($bytes)
         $recording.data.Write($bytes, 0, $bytes.Length)
         $recording.next++
+        return $true
     }
     finally
     {
-        $reader.Dispose()
+        ([System.IDisposable]$reader).Dispose()
     }
 }
 
@@ -455,6 +460,9 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id)
 function Write-Reply($characteristic, [uint32] $id, $reply)
 {
     $length = $reply.data.Length
+    $option = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattWriteOption,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]::WriteWithResponse
+    $bufferType = [Windows.Storage.Streams.IBuffer,Windows.Storage.Streams,ContentType=WindowsRuntime]
+    $method = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristic].GetMethod('WriteValueAsync', [type[]]@($bufferType, $option.GetType()))
     $capacity = [Math]::Min(500, [int]$characteristic.Service.Session.MaxPduSize - 11)
     if ($capacity -le 0)
     {
@@ -480,7 +488,8 @@ function Write-Reply($characteristic, [uint32] $id, $reply)
             {
                 $writer.WriteBytes($reply.data[$offset..($offset + $size - 1)])
             }
-            $result = Wait-Result ($characteristic.WriteValueAsync($writer.DetachBuffer(), 'WriteWithResponse')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
+            $operation = $method.Invoke($characteristic, @($writer.DetachBuffer(), $option))
+            $result = Wait-Result $operation ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
             if ($result -ne 'Success')
             {
                 throw 'BLE write failed'
@@ -488,10 +497,27 @@ function Write-Reply($characteristic, [uint32] $id, $reply)
         }
         finally
         {
-            $writer.Dispose()
+            ([System.IDisposable]$writer).Dispose()
         }
         $offset += $size
     } while ($offset -lt $length)
+}
+
+# Windows PowerShell 5.1 通过 WinRT 的事件令牌订阅通知，回调线程只负责入队。
+function Register-Notifications($characteristic)
+{
+    $type = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristic,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]
+    $handlerType = $type.GetEvent('ValueChanged').EventHandlerType
+    $types = $handlerType.GetGenericArguments()
+    $sender = [Linq.Expressions.Expression]::Parameter($types[0], 'sender')
+    $event = [Linq.Expressions.Expression]::Parameter($types[1], 'event')
+    $queue = [Collections.Concurrent.BlockingCollection[object]]::new()
+    $enqueue = [Linq.Expressions.Expression]::Call(
+        [Linq.Expressions.Expression]::Constant($queue), $queue.GetType().GetMethod('Add', [type[]]@([object])),
+        [Linq.Expressions.Expression]::Convert($event, [object]))
+    $handler = [Linq.Expressions.Expression]::Lambda($handlerType, $enqueue, [Linq.Expressions.ParameterExpression[]]@($sender, $event)).Compile()
+    $token = $type.GetMethod('add_ValueChanged').Invoke($characteristic, @($handler))
+    return @{type = $type; token = $token; queue = $queue; handler = $handler}
 }
 
 function Connect-Board
@@ -505,42 +531,43 @@ function Connect-Board
         $result = Wait-Result ($device.GetGattServicesForUuidAsync($serviceId, 'Uncached')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
         if ($result.Status -ne 'Success' -or !$result.Services.Count)
         {
-            throw 'Codex BLE service unavailable'
+            throw "Codex BLE service unavailable ($($result.Status))"
         }
-        $service = $result.Services[0]
+        $service = ($result.Services | Select-Object -First 1)
         $result = Wait-Result ($service.GetCharacteristicsForUuidAsync($valueId, 'Uncached')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
-        $characteristic = $result.Characteristics[0]
+        $characteristic = ($result.Characteristics | Select-Object -First 1)
         if (!$characteristic)
         {
             throw 'Codex characteristic unavailable'
         }
-        if (!$Probe)
+        $subscription = Register-Notifications $characteristic
+        $result = Wait-Result ($characteristic.WriteClientCharacteristicConfigurationDescriptorAsync('Notify')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
+        if ($result -ne 'Success')
         {
-            $subscription = Register-ObjectEvent -InputObject $characteristic -EventName ValueChanged -SourceIdentifier CodexRequest
-            $result = Wait-Result ($characteristic.WriteClientCharacteristicConfigurationDescriptorAsync('Notify')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
-            if ($result -ne 'Success')
-            {
-                throw 'BLE subscription failed'
-            }
+            throw 'BLE subscription failed'
         }
         Write-Host 'Codex Air Remote connected'
         while ($true)
         {
             $result = Wait-Result ($characteristic.ReadValueAsync('Uncached')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
-            if ($result.Status -ne 'Success' -or $result.Value.Length -ne 8)
+            if ($result.Status -ne 'Success')
             {
                 throw 'BLE read failed'
             }
-            $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime]::FromBuffer($result.Value)
+            $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod("FromBuffer").Invoke($null, @($result.Value))
             try
             {
+                if ($reader.UnconsumedBufferLength -ne 8)
+                {
+                    throw 'Invalid BLE request length'
+                }
                 $id = $reader.ReadUInt32()
                 $index = $reader.ReadUInt16()
                 $command = $reader.ReadByte()
             }
             finally
             {
-                $reader.Dispose()
+                ([System.IDisposable]$reader).Dispose()
             }
             if ($Probe)
             {
@@ -563,17 +590,12 @@ function Connect-Board
             }
             do
             {
-                $event = Wait-Event -SourceIdentifier CodexRequest -Timeout 5
+                $event = $null
                 $audio = $false
-                if ($event)
+                if ($subscription.queue.TryTake([ref]$event, 5000))
                 {
-                    $buffer = $event.SourceEventArgs.CharacteristicValue
-                    Remove-Event -EventIdentifier $event.EventIdentifier
-                    if ($buffer.Length -eq 168)
-                    {
-                        Receive-Audio $buffer
-                        $audio = $true
-                    }
+                    $buffer = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattValueChangedEventArgs].GetProperty('CharacteristicValue').GetValue($event)
+                    $audio = Receive-Audio $buffer
                 }
                 elseif ($recording)
                 {
@@ -587,16 +609,16 @@ function Connect-Board
         Clear-Recording
         if ($subscription)
         {
-            Unregister-Event -SourceIdentifier CodexRequest
-            Get-Event -SourceIdentifier CodexRequest -ErrorAction SilentlyContinue | Remove-Event
+            $null = $subscription.type.GetMethod('remove_ValueChanged').Invoke($characteristic, @($subscription.token))
+            $subscription.queue.Dispose()
         }
         if ($service)
         {
-            $service.Dispose()
+            ([System.IDisposable]$service).Dispose()
         }
         if ($device)
         {
-            $device.Dispose()
+            ([System.IDisposable]$device).Dispose()
         }
     }
 }

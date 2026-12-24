@@ -75,8 +75,6 @@ CONFIG_LV_COLOR_SCREEN_TRANSP=y
 # （7/17/18/19/20/22，其中 22 是 44 px 亮度旋钮的 LV_RADIUS_CIRCLE），而默认
 # 缓存只有 4 项，每次重绘都在驱逐+重新分配。把缓存扩到 8 项后所有半径都在
 # 首次绘制时建好并常驻，旋转重绘全程命中缓存、零分配，毒化路径不可达。
-# 池子再加 3 KiB 作余量：给其它瞬时分配留出空间，同时保证 BLE 起来后 internal
-# free 仍有 ~13 KiB、界面建好后 ~8.4 KiB（实测基线 17136 / 12264 各减 3072），
-# 都还在 8 KiB 下限之上。
-CONFIG_LV_MEM_SIZE=25600
+# 会话页打开前需要至少 8000 B 空闲 LVGL 内存，给常驻待机页和临时设置页保留空间。
+CONFIG_LV_MEM_SIZE=32768
 CONFIG_LV_DRAW_SW_CIRCLE_CACHE_SIZE=8
