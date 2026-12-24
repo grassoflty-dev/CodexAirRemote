@@ -9,7 +9,7 @@ bool app_ui_init(lv_display_t *display);
 
 /* Capabilities reported by main before app_ui_init(); they gate the
  * on-screen actions. */
-void app_ui_set_capabilities(bool mouse_ready, bool ble_ready, bool voice_ready);
+void app_ui_set_capabilities(bool mouse_ready, bool ble_ready);
 
 /* Ask the next render tick (<= 125 ms) to repaint the clock label, used right
  * after the host sets a new time over USB. Also counts as activity, so a
@@ -37,7 +37,7 @@ void app_ui_set_brightness(int percent);
 void app_ui_note_activity(void);
 
 /* 立即进入待机页（侧边第三键短按、以及任何需要强制息屏的调用方）。
- * 可从任意任务调用：先安全停掉占用方（陀螺仪鼠标、语音会话）并等 app_busy
+ * 可从任意任务调用：先安全停掉占用方（陀螺仪鼠标）并等 app_busy
  * 真正释放，再由渲染 tick 在 LVGL 上下文里切页；已处于待机时则改为唤醒。
  * 不会绕过 AXP2101 的电源键长按关机。 */
 void app_ui_standby_now(void);
@@ -46,6 +46,6 @@ void app_ui_standby_now(void);
 void app_ui_standby_tap(void);
 
 /* Ask the next render tick to play the click one of the four buttons would get
- * from a finger: 'g' = Gyro, 'v' = Voice. Consumed by render(); part of the
+ * from a finger: 'g' = Gyro, 'v' = Threads. Consumed by render(); part of the
  * same test hook as app_ui_standby_tap(). */
 void app_ui_debug_click(char which);

@@ -1,0 +1,354 @@
+#include "thread_panel.h"
+#include "app_ui.h"
+#include "ble_mouse.h"
+#include "thread_link.h"
+#include <stdlib.h>
+
+enum
+{
+    ROW_TOP = 85,
+    ROW_HEIGHT = 112,
+    SWIPE = 54
+};
+
+static lv_obj_t *overlay;
+static lv_obj_t *header;
+static lv_obj_t *titles[THREAD_ROWS];
+static thread_page_t visible;
+static uint16_t page;
+static bool detail;
+static bool recording;
+static bool return_after_cancel;
+static lv_obj_t *buttons[2];
+static uint32_t refreshed;
+static uint8_t pending;
+static uint32_t started;
+static lv_point_t start;
+static bool tracking;
+static bool closing;
+
+/* LVGL 小字库每个字形宽度上限为 255，标题按左右两半作为一对 1 bpp 字形。 */
+static const lv_font_fmt_txt_glyph_dsc_t glyphs[] =
+{
+    {0},
+    {.bitmap_index = 0 * THREAD_HALF_BYTES, .adv_w = 200 * 16, .box_w = 200, .box_h = 48},
+    {.bitmap_index = 1 * THREAD_HALF_BYTES, .adv_w = 200 * 16, .box_w = 200, .box_h = 48},
+    {.bitmap_index = 2 * THREAD_HALF_BYTES, .adv_w = 200 * 16, .box_w = 200, .box_h = 48},
+    {.bitmap_index = 3 * THREAD_HALF_BYTES, .adv_w = 200 * 16, .box_w = 200, .box_h = 48},
+    {.bitmap_index = 4 * THREAD_HALF_BYTES, .adv_w = 200 * 16, .box_w = 200, .box_h = 48},
+    {.bitmap_index = 5 * THREAD_HALF_BYTES, .adv_w = 200 * 16, .box_w = 200, .box_h = 48}
+};
+
+static const lv_font_fmt_txt_cmap_t cmap =
+{
+    .range_start = '1', .range_length = 6, .glyph_id_start = 1,
+    .type = LV_FONT_FMT_TXT_CMAP_FORMAT0_TINY
+};
+
+static const lv_font_fmt_txt_dsc_t bitmap_font =
+{
+    .glyph_bitmap = visible.bitmap, .glyph_dsc = glyphs, .cmaps = &cmap, .cmap_num = 1, .bpp = 1
+};
+
+static const lv_font_t title_font =
+{
+    .get_glyph_dsc = lv_font_get_glyph_dsc_fmt_txt, .get_glyph_bitmap = lv_font_get_bitmap_fmt_txt,
+    .line_height = 48, .dsc = &bitmap_font
+};
+
+static char title_keys[THREAD_ROWS][3] = {"12", "34", "56"};
+
+bool thread_panel_opened(void)
+{
+    return overlay != NULL;
+}
+
+void thread_panel_close(void)
+{
+    if (overlay)
+    {
+        thread_link_request(recording ? THREAD_CANCEL : 0, page, 0);
+        lv_obj_delete(overlay);
+        overlay = NULL;
+        tracking = false;
+        pending = 0;
+        app_ui_note_activity();
+    }
+}
+
+static void show_detail(bool enabled)
+{
+    detail = enabled;
+    lv_obj_set_hidden(titles[0], detail || !(visible.flags & THREAD_PREV));
+    lv_obj_set_hidden(titles[2], detail || !(visible.flags & THREAD_NEXT));
+    lv_obj_align(titles[1], LV_ALIGN_TOP_MID, 0, detail ? 105 : 197);
+    lv_obj_set_hidden(buttons[0], !detail);
+    lv_obj_set_hidden(buttons[1], !detail || !recording);
+    lv_obj_align(buttons[0], LV_ALIGN_TOP_MID, recording ? -108 : 0, 252);
+    lv_label_set_text_static(buttons[0], recording ? "Send" : "Dictate");
+    lv_label_set_text_static(header, detail ? "Codex" : "Codex list");
+}
+
+static void request(uint8_t command)
+{
+    pending = command;
+    started = lv_tick_get();
+    if (command == THREAD_REFRESH || command == THREAD_PAGE)
+    {
+        visible.count = 0;
+        for (int i = 0; i < THREAD_ROWS; i++)
+        {
+            lv_obj_set_hidden(titles[i], true);
+        }
+        lv_label_set_text_static(header, "Loading Codex...");
+    }
+    else if (command != THREAD_STATUS)
+    {
+        lv_label_set_text_static(header, command == THREAD_OPEN ? "Opening..." : "Working...");
+    }
+    thread_link_request(command, page, 0);
+}
+
+static void move_selection(int direction)
+{
+    if (direction < 0 && page && (visible.flags & THREAD_PREV))
+    {
+        page--;
+        request(THREAD_PAGE);
+    }
+    else if (direction > 0 && page < UINT16_MAX && (visible.flags & THREAD_NEXT))
+    {
+        page++;
+        request(THREAD_PAGE);
+    }
+}
+
+static void back(void)
+{
+    if (recording)
+    {
+        return_after_cancel = true;
+        request(THREAD_CANCEL);
+    }
+    else if (detail)
+    {
+        show_detail(false);
+    }
+    else
+    {
+        closing = true;
+    }
+}
+
+static void touch(lv_event_t *event)
+{
+    lv_event_code_t code = lv_event_get_code(event);
+    lv_point_t end;
+    int dx;
+    int dy;
+
+    if (code == LV_EVENT_PRESSED)
+    {
+        lv_indev_get_point(lv_indev_active(), &start);
+        tracking = true;
+    }
+    else if (code == LV_EVENT_PRESS_LOST)
+    {
+        tracking = false;
+    }
+    else if (code == LV_EVENT_RELEASED && tracking)
+    {
+        tracking = false;
+        lv_indev_get_point(lv_indev_active(), &end);
+        dx = end.x - start.x;
+        dy = end.y - start.y;
+        if (pending && pending != THREAD_STATUS)
+        {
+            return;
+        }
+        if ((start.y >= 418 && dy < -SWIPE) || (start.y < ROW_TOP && start.x < 90 && abs(dy) < 20) ||
+            (dx > SWIPE && abs(dx) > abs(dy)))
+        {
+            back();
+        }
+        else if (!detail && start.y < ROW_TOP && start.x > 390 && abs(dy) < 20)
+        {
+            page = 0;
+            request(THREAD_REFRESH);
+        }
+        else if (visible.count && !detail && abs(dy) >= SWIPE && abs(dy) > abs(dx))
+        {
+            move_selection(dy < 0 ? 1 : -1);
+        }
+        else if (visible.count && abs(dx) < 20 && abs(dy) < 20)
+        {
+            if (detail && start.y >= 252 && start.y < 362 && start.x >= 35 && start.x < 445)
+            {
+                if (recording && start.x >= 251)
+                {
+                    request(THREAD_CANCEL);
+                }
+                else if (recording ? start.x < 229 : start.x >= 143 && start.x < 337)
+                {
+                    request(recording ? THREAD_SEND : THREAD_START);
+                }
+            }
+            else if (!detail && start.y >= ROW_TOP && start.y < 418)
+            {
+                int row = (start.y - ROW_TOP) / ROW_HEIGHT;
+
+                if (row == 1)
+                {
+                    request(THREAD_OPEN);
+                }
+                else
+                {
+                    move_selection(row - 1);
+                }
+            }
+        }
+    }
+}
+
+static lv_obj_t *label(const char *text, int x)
+{
+    lv_obj_t *item = lv_label_create(overlay);
+
+    lv_label_set_text_static(item, text);
+    lv_obj_set_style_text_color(item, lv_color_white(), 0);
+    lv_obj_set_style_text_font(item, &lv_font_montserrat_20, 0);
+    lv_obj_align(item, LV_ALIGN_TOP_MID, x, 24);
+    lv_obj_set_clickable(item, false);
+
+    return item;
+}
+
+bool thread_panel_show(lv_obj_t *screen)
+{
+    lv_mem_monitor_t memory;
+
+    lv_mem_monitor(&memory);
+    if (memory.free_size < 8000 || memory.free_biggest_size < 2048)
+    {
+        return false;
+    }
+    overlay = lv_obj_create(screen);
+    lv_obj_remove_style_all(overlay);
+    lv_obj_set_size(overlay, 480, 480);
+    lv_obj_set_style_bg_color(overlay, lv_color_hex(0x0b121d), 0);
+    lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(overlay, false);
+    lv_obj_set_clickable(overlay, true);
+    lv_obj_set_press_lock(overlay, true);
+    lv_obj_add_event_cb(overlay, touch, LV_EVENT_ALL, NULL);
+    label(LV_SYMBOL_LEFT, -199);
+    label(LV_SYMBOL_REFRESH, 199);
+    header = label("Codex", 0);
+    for (int i = 0; i < THREAD_ROWS; i++)
+    {
+        titles[i] = label(title_keys[i], 0);
+        lv_obj_set_style_text_font(titles[i], &title_font, 0);
+        lv_obj_set_style_bg_opa(titles[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_pad_all(titles[i], 16, 0);
+        lv_obj_set_style_text_color(titles[i], lv_color_hex(i == 1 ? 0xffffff : 0x9aafc6), 0);
+        lv_obj_set_style_bg_color(titles[i], lv_color_hex(i == 1 ? 0x266e84 : 0x182638), 0);
+        lv_obj_align(titles[i], LV_ALIGN_TOP_MID, 0, ROW_TOP + i * ROW_HEIGHT);
+    }
+    for (int i = 0; i < 2; i++)
+    {
+        buttons[i] = label(i ? "Cancel" : "Dictate", 0);
+        lv_obj_set_size(buttons[i], 194, 110);
+        lv_obj_set_style_text_align(buttons[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_pad_top(buttons[i], 42, 0);
+        lv_obj_set_style_bg_opa(buttons[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(buttons[i], lv_color_hex(i ? 0x844351 : 0x266e84), 0);
+        lv_obj_align(buttons[i], LV_ALIGN_TOP_MID, i ? 108 : -108, 252);
+        lv_obj_set_hidden(buttons[i], true);
+    }
+    detail = false;
+    recording = false;
+    return_after_cancel = false;
+    closing = false;
+    page = 0;
+    request(THREAD_REFRESH);
+
+    return true;
+}
+
+void thread_panel_tick(void)
+{
+    uint8_t command;
+
+    if (overlay && closing)
+    {
+        thread_panel_close();
+        return;
+    }
+    if (overlay && !pending && visible.count && !recording && lv_tick_elaps(refreshed) >= 5000)
+    {
+        request(THREAD_STATUS);
+    }
+    if (!overlay || !pending)
+    {
+        return;
+    }
+    if (!ble_mouse_connected() || lv_tick_elaps(started) > 12000)
+    {
+        pending = 0;
+        refreshed = lv_tick_get();
+        thread_link_request(0, 0, 0);
+        lv_label_set_text(header, "Check PC bridge");
+        return;
+    }
+    if (!thread_link_take(&visible))
+    {
+        return;
+    }
+    command = pending;
+    pending = 0;
+    refreshed = lv_tick_get();
+    if (visible.flags & THREAD_STALE)
+    {
+        page = 0;
+        show_detail(false);
+        request(THREAD_REFRESH);
+    }
+    else if (visible.flags & THREAD_ERROR)
+    {
+        return_after_cancel = false;
+        lv_label_set_text_static(header, "Check Codex");
+    }
+    else if (command == THREAD_OPEN)
+    {
+        show_detail(true);
+    }
+    else if (command >= THREAD_START && command <= THREAD_CANCEL)
+    {
+        recording = (visible.flags & THREAD_RECORDING) != 0;
+        show_detail(!return_after_cancel);
+        if (!return_after_cancel)
+        {
+            lv_label_set_text_static(header, recording ? "Recording" :
+                                     command == THREAD_SEND ? "Send requested" : "Cancelled");
+        }
+        return_after_cancel = false;
+    }
+    else if (!visible.count)
+    {
+        lv_label_set_text_static(header, "No Codex threads");
+    }
+    else
+    {
+        lv_obj_set_hidden(titles[1], false);
+        lv_obj_set_hidden(titles[0], detail || !(visible.flags & THREAD_PREV));
+        lv_obj_set_hidden(titles[2], detail || !(visible.flags & THREAD_NEXT));
+        if (command != THREAD_STATUS)
+        {
+            show_detail(false);
+        }
+        for (int i = 0; i < THREAD_ROWS; i++)
+        {
+            lv_obj_invalidate(titles[i]);
+        }
+    }
+}

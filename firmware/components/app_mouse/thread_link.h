@@ -1,0 +1,45 @@
+#pragma once
+
+#include "esp_gatts_api.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+enum
+{
+    THREAD_ROWS = 3,
+    THREAD_HALF_BYTES = 200 * 48 / 8,
+    THREAD_BITMAP_BYTES = THREAD_ROWS * 2 * THREAD_HALF_BYTES,
+    THREAD_REFRESH = 1,
+    THREAD_PAGE = 2,
+    THREAD_OPEN = 3,
+    THREAD_START = 4,
+    THREAD_SEND = 5,
+    THREAD_CANCEL = 6,
+    THREAD_STATUS = 7,
+    THREAD_PREV = 1,
+    THREAD_NEXT = 2,
+    THREAD_ERROR = 4,
+    THREAD_STALE = 8,
+    THREAD_RECORDING = 16,
+    THREAD_UNCHANGED = 32
+};
+
+typedef struct
+{
+    uint32_t id;
+    uint16_t page;
+    uint8_t command;
+    uint8_t row;
+} thread_request_t;
+
+typedef struct
+{
+    uint8_t count;
+    uint8_t flags;
+    uint8_t bitmap[THREAD_BITMAP_BYTES];
+} thread_page_t;
+
+void thread_link_init(void);
+bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_ble_gatts_cb_param_t *param);
+void thread_link_request(uint8_t command, uint16_t page, uint8_t row);
+bool thread_link_take(thread_page_t *page);

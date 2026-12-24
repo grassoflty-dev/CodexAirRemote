@@ -1,5 +1,20 @@
 # Codex Air Remote
 
+## Codex 开发版
+
+当前源码将主页的 Voice 改为 Codex 会话列表。Windows 桌面端负责听写和转录，使用电脑选定的麦克风。板端经加密蓝牙传送操作请求和标题、状态图像。下方 DSH 安装说明仅适用于此前发布的插件和配套固件。
+
+使用本仓库构建的 C6 固件，配对 Codex Air Remote，打开已登录的 Codex 桌面版。在仓库根目录运行以下命令，保持桥接窗口打开。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\host\thread_bridge.ps1
+```
+
+- 点击主页 Codex 进入列表。上下滑动或点击相邻标题移动选中项。点击中间标题请求桌面打开该会话并进入操作页。
+- 右滑或点击左上角返回上一级。录音时返回先撤销本次听写。列表右上角刷新会话顺序，当前三条状态约每 5 秒更新。
+- Dictate 开始听写，Send 请求转录并发送，Cancel 撤销当前录音。发送要求前台窗口、唯一标题和原录音控件都能核对。Check Codex 表示桌面操作失败或目标无法确认。
+- 脚本附加 `-Check` 可只读检查本地会话及标题渲染，附加 `-Probe` 可单独检查固件蓝牙服务。旧版固件没有该服务。
+
 把微雪 **ESP32-C6-Touch-AMOLED-2.16** 变成 DeepSeek Harness（DSH）的无线语音输入设备和蓝牙空中鼠标。开发板经局域网 TLS/WSS 把麦克风音频送到 DSH；插件将音频交给 DSH 官方语音输入，转写结果进入会话草稿。USB 用于烧录和校时，不需要 VB-CABLE 或旧 Windows 辅助程序。
 
 ## 安装和烧录

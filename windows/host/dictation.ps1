@@ -3,7 +3,8 @@
     [ValidateSet('Start', 'Send', 'Draft', 'Cancel')]
     [string] $Operation,
     [long] $Window,
-    [string] $Recording
+    [string] $Recording,
+    [string] $ExpectedTitle
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -52,6 +53,16 @@ function Get-WindowRoot([long] $handle) {
     $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr] $handle)
     if (!$root -or $root.Current.ProcessId -notin $desktopIds) {
         throw 'The target window is not the installed Codex desktop app.'
+    }
+    if ($ExpectedTitle)
+    {
+        $matches = @($root.FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $ExpectedTitle)) |
+            Where-Object { !$_.Current.IsOffscreen -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Text })
+        if ($matches.Count -ne 1 -or [AirRemoteWindow]::GetForegroundWindow().ToInt64() -ne $handle)
+        {
+            throw 'The foreground Codex thread could not be confirmed.'
+        }
     }
     $root
 }

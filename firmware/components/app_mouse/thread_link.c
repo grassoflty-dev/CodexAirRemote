@@ -1,0 +1,250 @@
+#include "thread_link.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include <string.h>
+
+#define APP_ID 0xa180
+
+enum
+{
+    SERVICE,
+    DECLARATION,
+    VALUE,
+    CCC,
+    ATTR_COUNT
+};
+
+static const uint16_t primary = ESP_GATT_UUID_PRI_SERVICE;
+static const uint16_t declaration = ESP_GATT_UUID_CHAR_DECLARE;
+static const uint16_t ccc = ESP_GATT_UUID_CHAR_CLIENT_CONFIG;
+static const uint8_t properties = ESP_GATT_CHAR_PROP_BIT_READ | ESP_GATT_CHAR_PROP_BIT_WRITE |
+                                  ESP_GATT_CHAR_PROP_BIT_NOTIFY;
+static const uint8_t service_uuid[] = {0x02, 0x00, 0x00, 0x00, 0xd0, 0x7c, 0x24, 0x96,
+                                       0xb8, 0x41, 0x33, 0x48, 0xf4, 0x9b, 0x8c, 0x86};
+static const uint8_t value_uuid[] = {0x02, 0x00, 0x00, 0x00, 0xd0, 0x7c, 0x24, 0x96,
+                                     0xb8, 0x41, 0x33, 0x48, 0xf5, 0x9b, 0x8c, 0x86};
+static const esp_gatts_attr_db_t attributes[] =
+{
+    {{ESP_GATT_AUTO_RSP}, {ESP_UUID_LEN_16, (uint8_t *)&primary, ESP_GATT_PERM_READ,
+                           16, 16, (uint8_t *)service_uuid}},
+    {{ESP_GATT_AUTO_RSP}, {ESP_UUID_LEN_16, (uint8_t *)&declaration, ESP_GATT_PERM_READ,
+                           1, 1, (uint8_t *)&properties}},
+    {{ESP_GATT_RSP_BY_APP}, {ESP_UUID_LEN_128, (uint8_t *)value_uuid,
+                             ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED,
+                             ESP_GATT_MAX_ATTR_LEN, 0, NULL}},
+    {{ESP_GATT_RSP_BY_APP}, {ESP_UUID_LEN_16, (uint8_t *)&ccc,
+                             ESP_GATT_PERM_READ_ENCRYPTED | ESP_GATT_PERM_WRITE_ENCRYPTED,
+                             2, 0, NULL}}
+};
+
+static esp_gatt_if_t profile = ESP_GATT_IF_NONE;
+static uint16_t handles[4];
+static uint16_t connection;
+static bool subscribed;
+static StaticSemaphore_t storage;
+static SemaphoreHandle_t lock;
+static thread_request_t request;
+static thread_page_t incoming;
+static uint16_t received;
+static bool complete;
+
+_Static_assert(sizeof(thread_request_t) == 8, "request layout");
+
+void thread_link_init(void)
+{
+    lock = xSemaphoreCreateMutexStatic(&storage);
+    if (esp_ble_gatts_app_register(APP_ID) != ESP_OK)
+    {
+        ESP_LOGE("threads", "GATT registration failed");
+    }
+}
+
+void thread_link_request(uint8_t command, uint16_t page, uint8_t row)
+{
+    thread_request_t packet;
+    bool notify;
+    uint16_t conn;
+
+    if (!lock)
+    {
+        return;
+    }
+    xSemaphoreTake(lock, portMAX_DELAY);
+    request.id++;
+    request.command = command;
+    request.page = page;
+    request.row = row;
+    complete = false;
+    received = 0;
+    packet = request;
+    notify = subscribed && command != 0;
+    conn = connection;
+    xSemaphoreGive(lock);
+    if (notify)
+    {
+        esp_ble_gatts_send_indicate(profile, conn, handles[VALUE], sizeof(packet), (uint8_t *)&packet, false);
+    }
+}
+
+bool thread_link_take(thread_page_t *page)
+{
+    bool ready;
+
+    if (!lock)
+    {
+        return false;
+    }
+    xSemaphoreTake(lock, portMAX_DELAY);
+    ready = complete;
+    if (ready)
+    {
+        if (incoming.flags == THREAD_UNCHANGED)
+        {
+            page->flags &= THREAD_PREV | THREAD_NEXT;
+        }
+        else if (incoming.flags & (THREAD_ERROR | THREAD_STALE) ||
+                 (request.command >= THREAD_OPEN && request.command != THREAD_STATUS))
+        {
+            page->flags = (page->flags & (THREAD_PREV | THREAD_NEXT)) | incoming.flags;
+        }
+        else
+        {
+            memcpy(page, &incoming, sizeof(*page));
+        }
+        complete = false;
+        request.command = 0;
+    }
+    xSemaphoreGive(lock);
+
+    return ready;
+}
+
+/* 每个分片带请求号和偏移，过期响应、错序分片及超长标题都不能覆盖当前页面。 */
+static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
+{
+    uint32_t id;
+    uint16_t offset;
+    uint16_t size;
+    uint8_t count;
+    uint8_t flags;
+
+    if (length < 8)
+    {
+        return ESP_GATT_INVALID_ATTR_LEN;
+    }
+    memcpy(&id, data, 4);
+    memcpy(&offset, data + 4, 2);
+    count = data[6];
+    flags = data[7];
+    size = length - 8;
+    if (id != request.id || !request.command || complete)
+    {
+        return ESP_GATT_OK;
+    }
+    if (offset != received || count > THREAD_ROWS || (flags & ~63) ||
+        (flags == THREAD_UNCHANGED && request.command != THREAD_STATUS) ||
+        (count && (count != THREAD_ROWS || (flags & ~(THREAD_PREV | THREAD_NEXT)))) ||
+        (request.command >= THREAD_OPEN && request.command != THREAD_STATUS && count) ||
+        offset + size > count * 2 * THREAD_HALF_BYTES || (!size && count))
+    {
+        return ESP_GATT_INVALID_ATTR_LEN;
+    }
+    if (offset && (count != incoming.count || flags != incoming.flags))
+    {
+        return ESP_GATT_INVALID_PDU;
+    }
+    incoming.count = count;
+    incoming.flags = flags;
+    memcpy(incoming.bitmap + offset, data + 8, size);
+    received += size;
+    complete = received == count * 2 * THREAD_HALF_BYTES;
+
+    return ESP_GATT_OK;
+}
+
+static void read_value(esp_gatt_if_t interface, esp_ble_gatts_cb_param_t *param)
+{
+    esp_gatt_rsp_t response = {0};
+    uint16_t enabled;
+
+    response.attr_value.handle = param->read.handle;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (param->read.handle == handles[CCC])
+    {
+        enabled = subscribed;
+        response.attr_value.len = sizeof(enabled);
+        memcpy(response.attr_value.value, &enabled, sizeof(enabled));
+    }
+    else
+    {
+        response.attr_value.len = sizeof(request);
+        memcpy(response.attr_value.value, &request, sizeof(request));
+    }
+    xSemaphoreGive(lock);
+    esp_ble_gatts_send_response(interface, param->read.conn_id, param->read.trans_id, ESP_GATT_OK, &response);
+}
+
+static void write_value(esp_gatt_if_t interface, esp_ble_gatts_cb_param_t *param)
+{
+    esp_gatt_status_t status = ESP_GATT_INVALID_PDU;
+
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (!param->write.is_prep && param->write.handle == handles[CCC] && param->write.len == 2 &&
+        param->write.value[1] == 0 && param->write.value[0] <= 1)
+    {
+        subscribed = param->write.value[0] == 1;
+        connection = param->write.conn_id;
+        status = ESP_GATT_OK;
+    }
+    else if (!param->write.is_prep && param->write.handle == handles[VALUE])
+    {
+        status = receive_chunk(param->write.value, param->write.len);
+    }
+    xSemaphoreGive(lock);
+    if (param->write.need_rsp)
+    {
+        esp_ble_gatts_send_response(interface, param->write.conn_id, param->write.trans_id, status, NULL);
+    }
+}
+
+/* 独立 GATT profile 的订阅写入不能进入鼠标 CCCD 持久化路径。 */
+bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_ble_gatts_cb_param_t *param)
+{
+    if (event == ESP_GATTS_REG_EVT && param->reg.app_id == APP_ID)
+    {
+        if (param->reg.status == ESP_GATT_OK)
+        {
+            profile = interface;
+            esp_ble_gatts_create_attr_tab(attributes, interface, ATTR_COUNT, 0);
+        }
+
+        return true;
+    }
+    if (interface == ESP_GATT_IF_NONE || interface != profile)
+    {
+        return false;
+    }
+    if (event == ESP_GATTS_CREAT_ATTR_TAB_EVT && param->add_attr_tab.status == ESP_GATT_OK &&
+        param->add_attr_tab.num_handle == ATTR_COUNT)
+    {
+        memcpy(handles, param->add_attr_tab.handles, sizeof(handles));
+        esp_ble_gatts_start_service(handles[SERVICE]);
+    }
+    else if (event == ESP_GATTS_READ_EVT)
+    {
+        read_value(interface, param);
+    }
+    else if (event == ESP_GATTS_WRITE_EVT)
+    {
+        write_value(interface, param);
+    }
+    else if (event == ESP_GATTS_DISCONNECT_EVT)
+    {
+        xSemaphoreTake(lock, portMAX_DELAY);
+        subscribed = false;
+        xSemaphoreGive(lock);
+    }
+
+    return true;
+}

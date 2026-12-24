@@ -13,10 +13,9 @@
 #include "nvs_flash.h"
 #include "provision.h"
 #include "rtc_board.h"
-#include "voice.h"
 
 static const char *TAG = "air_remote";
-static bool mouse_ready, voice_ready, ble_ready;
+static bool mouse_ready, ble_ready;
 
 static void log_heap(const char *stage)
 {
@@ -36,7 +35,7 @@ void app_main(void)
     esp_err_t identity_status = nvs_status;
     if (nvs_status == ESP_OK) {
         identity_status = board_identity_init();
-        if (identity_status != ESP_OK) ESP_LOGE(TAG, "voice identity unavailable: %s", esp_err_to_name(identity_status));
+        if (identity_status != ESP_OK) ESP_LOGE(TAG, "identity unavailable: %s", esp_err_to_name(identity_status));
         esp_err_t usb = provision_start();
         if (usb != ESP_OK) ESP_LOGE(TAG, "USB setup unavailable: %s", esp_err_to_name(usb));
     } else {
@@ -44,19 +43,7 @@ void app_main(void)
     }
     log_heap("nvs+usb");
 
-    /* Allocate the long-lived voice PCM buffer from a fresh, unfragmented heap
-     * before BLE and LVGL carve it up. The Wi-Fi stack itself is only brought
-     * up during a voice session (see voice.c). */
-    if (identity_status == ESP_OK) {
-        voice_ready = voice_init() == ESP_OK;
-    }
-    log_heap("voice-buffer");
-
-    /* The ESP32-C6 has no PSRAM, so allocation order matters:
-     * PCM buffer -> I2C/PMU -> IMU -> I2S audio -> LVGL panel -> BLE.
-     * Audio DMA and the LVGL SPI draw buffer both need internal DMA-capable
-     * blocks and must be taken before Bluedroid fragments that region; BLE is
-     * the largest block and is released again during voice sessions. */
+    /* 显示 DMA 缓冲先于 BLE 分配，保留连续内存。 */
     esp_err_t bus_status = board_bus_init();
     if (bus_status != ESP_OK) ESP_LOGE(TAG, "I2C/PMU init failed: %s", esp_err_to_name(bus_status));
     log_heap("i2c+pmu");
@@ -70,9 +57,6 @@ void app_main(void)
 
     mouse_ready = bus_status == ESP_OK && mouse_init() == ESP_OK;
     log_heap("imu");
-
-    if (board_audio_init() != ESP_OK) ESP_LOGW(TAG, "Audio codec unavailable");
-    log_heap("audio");
 
     lv_display_t *display = NULL;
     if (bus_status == ESP_OK && board_display_start() == ESP_OK) {
@@ -90,12 +74,12 @@ void app_main(void)
     }
     log_heap("ble");
 
-    app_ui_set_capabilities(mouse_ready, ble_ready, voice_ready);
+    app_ui_set_capabilities(mouse_ready, ble_ready);
     bool ui_ready = app_ui_init(display);
-    unsigned flags = (mouse_ready ? 1 : 0) | (ble_ready ? 2 : 0) | (voice_ready ? 4 : 0);
+    unsigned flags = (mouse_ready ? 1 : 0) | (ble_ready ? 2 : 0);
     provision_report_board(ui_ready ? flags : 0);
-    ESP_LOGI(TAG, "AIRREMOTE UI READY; IMU=%d BLE=%d VOICE=%d PMIC=%d",
-             mouse_ready, ble_ready, voice_ready, board_battery_connected());
+    ESP_LOGI(TAG, "AIRREMOTE UI READY; IMU=%d BLE=%d PMIC=%d",
+             mouse_ready, ble_ready, board_battery_connected());
     log_heap("ui");
 }
 

@@ -17,7 +17,7 @@
 #include "rtc_board.h"
 #include "settings_panel.h"
 #include "standby_glyphs.h"
-#include "voice.h"
+#include "thread_panel.h"
 
 /* Standby clock face: 160 px Montserrat with only 0123456789: (generated with
  * lv_font_conv, see fonts/ui_font_standby_160.c). LVGL's built-in faces stop at
@@ -30,10 +30,10 @@ static lv_obj_t *date_label, *clock_label, *bt_label, *battery_label, *status_la
 static volatile unsigned mask_fail_count;
 /* 待机数字资源自检结果（0=未检查，1=全部字形都有像素）。 */
 static int standby_glyph_pixels_ok;
-static lv_obj_t *gyro_button, *voice_button;
+static lv_obj_t *gyro_button, *threads_button;
 static lv_obj_t *a_button, *b_button, *a_hint, *b_hint;
 static lv_obj_t *hint_panel, *hint_label;
-static bool mouse_active, mouse_ready, voice_ready, ble_ready;
+static bool mouse_active, mouse_ready, ble_ready;
 /* Transient status line. Empty in idle: the old "Tap a mode to begin" hint is
  * gone, so nothing sits at the bottom of the screen unless something happened. */
 static const char *mouse_message = "";
@@ -86,7 +86,6 @@ static const int standby_cell_w[5] = {STANDBY_DIGIT_W, STANDBY_DIGIT_W,
 static lv_indev_t *touch_indev;
 static bool standby_active;
 static volatile uint32_t last_activity;
-static voice_state_t last_voice_seen = VOICE_IDLE;
 #if APP_UI_STANDBY_TEST_HOOK
 /* Set by the console test hook (app_ui.h) and consumed in render(). */
 static volatile bool standby_tap_request;
@@ -117,32 +116,6 @@ static hint_mode_t hint_mode;
 static uint32_t hint_deadline;
 static bool icon_bt_linked, icon_bt_ready; /* cached so the icon colour only changes on transitions */
 
-static bool voice_busy(voice_state_t s)
-{
-    return s == VOICE_CONNECTING || s == VOICE_RECORDING || s == VOICE_RECOGNIZING;
-}
-
-static const char *voice_message(voice_state_t s)
-{
-    switch (s) {
-    case VOICE_CONNECTING:    return "Connecting to PC... B cancels";
-    case VOICE_RECORDING:     return "Recording  /  A sends, B cancels";
-    case VOICE_RECOGNIZING:   return "Finishing Codex dictation...";
-    case VOICE_SENT:          return "Sent to Codex";
-    case VOICE_SUBMITTED:     return "Codex send requested";
-    case VOICE_DRAFTED:       return "Draft requested in Codex";
-    case VOICE_SAVED:         return "Saved on PC. Send unconfirmed";
-    case VOICE_CANCELLED:     return "Recording cancelled";
-    case VOICE_NO_WIFI:       return "Wi-Fi unavailable. Check USB setup";
-    case VOICE_NO_PC:         return "PC companion unavailable";
-    case VOICE_AUDIO_ERROR:   return "Microphone error";
-    case VOICE_NETWORK_ERROR: return "Audio connection lost";
-    case VOICE_NO_SPEECH:     return "No speech detected";
-    case VOICE_SEND_ERROR:    return "Check Codex and PC audio setup";
-    default:                  return "";
-    }
-}
-
 /* Status texts are events, not a permanent hint: auto-clear them so an idle
  * screen stays clean (only the clock and the icons remain). */
 static void set_message(const char *text)
@@ -154,7 +127,6 @@ static void set_message(const char *text)
 static void mouse_clicked(lv_event_t *event)
 {
     note_activity();
-    if (voice_busy(voice_state())) return;
     if (mouse_active) {
         mouse_stop();
         mouse_active = false;
@@ -166,11 +138,17 @@ static void mouse_clicked(lv_event_t *event)
     }
 }
 
-static void voice_clicked(lv_event_t *event)
+static void threads_clicked(lv_event_t *event)
 {
     note_activity();
-    if (mouse_active || voice_busy(voice_state())) return;
-    set_message(voice_ready && voice_start() == ESP_OK ? "" : "PC voice unavailable");
+    if (!ble_mouse_connected())
+    {
+        set_message("Connect Bluetooth");
+    }
+    else if (!thread_panel_show(main_screen))
+    {
+        set_message("Low memory, retry");
+    }
 }
 
 static void action_touch(lv_event_t *event)
@@ -185,12 +163,6 @@ static void action_touch(lv_event_t *event)
         uint8_t button = a ? MOUSE_LEFT : MOUSE_RIGHT;
         if (code == LV_EVENT_PRESSED) mouse_button(button, true);
         if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) mouse_button(button, false);
-        return;
-    }
-    if (code != LV_EVENT_SHORT_CLICKED) return;
-    voice_state_t voice = voice_state();
-    if (voice == VOICE_RECORDING || (!a && voice == VOICE_CONNECTING)) {
-        voice_finish(a ? VOICE_ACTION_SEND : VOICE_ACTION_CANCEL);
     }
 }
 
@@ -249,11 +221,6 @@ void app_ui_note_activity(void)
     note_activity();
 }
 
-/* The board counts as "in use" while any long-lived feature holds it: a voice
- * session from start to its terminal state, the gyro/mouse runtime, blocking
- * console commands and the open settings panel. Those holds live in app_busy so a
- * new feature only has to acquire/release there instead of patching the standby
- * timer. */
 static bool standby_hold(void)
 {
     return app_busy_active();
@@ -479,12 +446,12 @@ static void enter_standby(void)
     /* The page is opaque, topmost and clickable, so a wake tap lands on it.
      * The cover flags are the geometry proof for the hardware test. */
     ESP_LOGI(TAG, "standby: enter, idle %u ms, brightness %d (unchanged), busy 0x%x, "
-             "ble=%d gen=%u, page top=%d/%d covers voice=%d gyro=%d a=%d b=%d",
+             "ble=%d gen=%u, page top=%d/%d covers threads=%d gyro=%d a=%d b=%d",
              (unsigned)lv_tick_elaps(last_activity), ui_brightness,
              app_busy_mask(), ble_mouse_connected() ? 1 : 0,
              ble_mouse_generation(), (int)lv_obj_get_index(standby_page),
              (int)lv_obj_get_child_count(lv_obj_get_parent(standby_page)),
-             page_covers(voice_button), page_covers(gyro_button), page_covers(a_button),
+             page_covers(threads_button), page_covers(gyro_button), page_covers(a_button),
              page_covers(b_button));
     ESP_LOGI(TAG, "standby: row y=%d h=%d, sec y=%d h=%d, glyphs=%d, mask_fail=%u",
              (int)lv_obj_get_y(standby_row), (int)lv_obj_get_height(standby_row),
@@ -539,7 +506,6 @@ static void touch_pressed(lv_event_t *event)
  * 每秒打印一次等待状态，由下一次渲染 tick 重试。 */
 static void force_standby_step(void)
 {
-    voice_state_t voice = voice_state();
     int64_t waited_ms;
 
     if (mouse_active)
@@ -548,11 +514,7 @@ static void force_standby_step(void)
         mouse_active = false;
         ESP_LOGI(TAG, "standby: key stopped gyro mouse");
     }
-    if (voice == VOICE_CONNECTING || voice == VOICE_RECORDING)
-    {
-        voice_finish(VOICE_ACTION_CANCEL);
-        ESP_LOGI(TAG, "standby: key cancels voice session (state %d)", (int)voice);
-    }
+    thread_panel_close();
     /* The settings panel holds app_busy while it is open, so it has to be closed
      * here: otherwise the third key would wait for a hold that only the panel
      * itself could release. Closing it is also what the user expects. */
@@ -593,17 +555,9 @@ static void key_short_press(void)
 
 static void render(lv_timer_t *timer)
 {
-    voice_state_t voice = voice_state();
-    bool recording_mode = voice_busy(voice);
     bool linked = ble_mouse_connected();
 
-    /* Touches arrive in touch_pressed() through the input device; the USB
-     * console calls note_activity() from app_ui_refresh_clock(); voice and gyro
-     * hold the board through app_busy below. */
-    if (voice != last_voice_seen) {
-        last_voice_seen = voice;
-        note_activity();
-    }
+    thread_panel_tick();
 
 #if APP_UI_STANDBY_TEST_HOOK
     /* Console test hook: inject the same input-device press a finger makes. */
@@ -643,11 +597,11 @@ static void render(lv_timer_t *timer)
     }
 
 #if APP_UI_STANDBY_TEST_HOOK
-    /* Console test hook: play the click a finger would make on Gyro/Voice. */
+    /* Console test hook: play the click a finger would make on Gyro/Threads. */
     if (debug_click_request) {
         char which = debug_click_request;
         debug_click_request = 0;
-        lv_obj_t *button = which == 'g' ? gyro_button : which == 'v' ? voice_button : NULL;
+        lv_obj_t *button = which == 'g' ? gyro_button : which == 'v' ? threads_button : NULL;
         if (button) {
             ESP_LOGI(TAG, "console click %c", which);
             lv_obj_send_event(button, LV_EVENT_SHORT_CLICKED, NULL);
@@ -682,11 +636,9 @@ static void render(lv_timer_t *timer)
             return; /* the page hides every other widget; nothing else to draw */
         }
     } else if (standby_hold()) {
-        /* A voice session, the gyro runtime, a console command or the open
-         * settings panel owns the board: no countdown runs, and it starts over
-         * once the hold ends. */
         note_activity();
     } else if (lv_tick_elaps(last_activity) >= UI_STANDBY_IDLE_MS) {
+        thread_panel_close();
         enter_standby();
         return;
     }
@@ -737,34 +689,21 @@ static void render(lv_timer_t *timer)
         mouse_message = "";
         mouse_message_until = 0;
     }
-    const char *status = "";
-    if (voice != VOICE_IDLE) {
-        status = voice_message(voice);
-    } else if (mouse_active) {
+    const char *status = mouse_message;
+    bool mouse_controls = mouse_active && linked && mouse_calibrated();
+
+    if (mouse_active)
+    {
         status = linked ? "Mouse active  /  A left, B right" : "Pair Codex Air Remote in Windows";
-    } else {
-        status = mouse_message;
     }
     update_label(status_label, status);
-    if (mouse_active) lv_obj_add_state(gyro_button, LV_STATE_CHECKED);
-    else lv_obj_remove_state(gyro_button, LV_STATE_CHECKED);
-    if (recording_mode) lv_obj_add_state(voice_button, LV_STATE_CHECKED);
-    else lv_obj_remove_state(voice_button, LV_STATE_CHECKED);
-    if (recording_mode || !mouse_ready || !ble_ready) lv_obj_add_state(gyro_button, LV_STATE_DISABLED);
-    else lv_obj_remove_state(gyro_button, LV_STATE_DISABLED);
-    if (mouse_active || recording_mode || !voice_ready) lv_obj_add_state(voice_button, LV_STATE_DISABLED);
-    else lv_obj_remove_state(voice_button, LV_STATE_DISABLED);
-
-    update_label(a_hint, mouse_active ? "Left click" : recording_mode ? "Send" : "");
-    update_label(b_hint, mouse_active ? "Right click" : recording_mode ? "Cancel" : "");
-    bool mouse_controls = mouse_active && linked && mouse_calibrated();
-    if (mouse_controls || voice == VOICE_RECORDING) lv_obj_remove_state(a_button, LV_STATE_DISABLED);
-    else lv_obj_add_state(a_button, LV_STATE_DISABLED);
-    if (mouse_controls || voice == VOICE_RECORDING || voice == VOICE_CONNECTING) {
-        lv_obj_remove_state(b_button, LV_STATE_DISABLED);
-    } else {
-        lv_obj_add_state(b_button, LV_STATE_DISABLED);
-    }
+    lv_obj_set_state(gyro_button, LV_STATE_CHECKED, mouse_active);
+    lv_obj_set_state(gyro_button, LV_STATE_DISABLED, !mouse_ready || !ble_ready);
+    lv_obj_set_state(threads_button, LV_STATE_DISABLED, !ble_ready);
+    update_label(a_hint, mouse_active ? "Left click" : "");
+    update_label(b_hint, mouse_active ? "Right click" : "");
+    lv_obj_set_state(a_button, LV_STATE_DISABLED, !mouse_controls);
+    lv_obj_set_state(b_button, LV_STATE_DISABLED, !mouse_controls);
 }
 
 static lv_obj_t *make_button(lv_obj_t *parent, int x, int y, uint32_t color)
@@ -802,7 +741,7 @@ static void glyph_line(lv_obj_t *glyph, const lv_point_precise_t *points, uint32
     lv_obj_set_style_line_rounded(line, true, 0);
 }
 
-static void mode_icon(lv_obj_t *button, bool voice)
+static void mode_icon(lv_obj_t *button, bool threads)
 {
     lv_obj_t *glyph = lv_obj_create(button);
     lv_obj_remove_style_all(glyph);
@@ -816,19 +755,18 @@ static void mode_icon(lv_obj_t *button, bool voice)
     lv_obj_set_scrollable(shape, false);
     lv_obj_set_clickable(shape, false);
     lv_obj_set_style_radius(shape, LV_RADIUS_CIRCLE, 0);
-    if (voice) {
-        lv_obj_set_size(shape, 14, 25);
-        lv_obj_set_pos(shape, 17, 2);
-        lv_obj_set_style_bg_color(shape, lv_color_white(), 0);
-        lv_obj_set_style_bg_opa(shape, LV_OPA_COVER, 0);
-        static const lv_point_precise_t cradle[] = {{10, 13}, {10, 21}, {13, 28}, {18, 32},
-                                                    {24, 33}, {30, 32}, {35, 28}, {38, 21}, {38, 13}};
-        static const lv_point_precise_t stem[] = {{24, 33}, {24, 42}};
-        static const lv_point_precise_t base[] = {{17, 42}, {31, 42}};
-        glyph_line(glyph, cradle, sizeof(cradle) / sizeof(cradle[0]));
-        glyph_line(glyph, stem, 2);
-        glyph_line(glyph, base, 2);
-    } else {
+    if (threads)
+    {
+        static const lv_point_precise_t top[] = {{5, 9}, {43, 9}};
+        static const lv_point_precise_t center[] = {{5, 23}, {43, 23}};
+        static const lv_point_precise_t bottom[] = {{5, 37}, {32, 37}};
+
+        glyph_line(glyph, top, 2);
+        glyph_line(glyph, center, 2);
+        glyph_line(glyph, bottom, 2);
+    }
+    else
+    {
         lv_obj_set_size(shape, 34, 34);
         lv_obj_center(shape);
         lv_obj_set_style_border_width(shape, 3, 0);
@@ -849,11 +787,10 @@ static void letter_icon(lv_obj_t *button, const char *letter)
     lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 16);
 }
 
-void app_ui_set_capabilities(bool mouse, bool ble, bool voice)
+void app_ui_set_capabilities(bool mouse, bool ble)
 {
     mouse_ready = mouse;
     ble_ready = ble;
-    voice_ready = voice;
 }
 
 void app_ui_refresh_clock(void)
@@ -946,13 +883,13 @@ bool app_ui_init(lv_display_t *display)
 
     /* 480 x 480 AMOLED: two 150 px columns centred with a 96 px gutter. The
      * grid moved down now that the BLE text line is gone. */
-    voice_button = make_button(screen, 42, 150, 0x844351);
+    threads_button = make_button(screen, 42, 150, 0x844351);
     gyro_button = make_button(screen, 288, 150, 0x266e84);
     a_button = make_button(screen, 42, 300, 0x266e84);
     b_button = make_button(screen, 288, 300, 0x844351);
-    mode_icon(voice_button, true);
+    mode_icon(threads_button, true);
     mode_icon(gyro_button, false);
-    button_caption(voice_button, "Voice");
+    button_caption(threads_button, "Codex");
     button_caption(gyro_button, "Gyro");
     letter_icon(a_button, "A");
     letter_icon(b_button, "B");
@@ -962,7 +899,7 @@ bool app_ui_init(lv_display_t *display)
     lv_obj_set_scrollable(screen, false);
     lv_obj_set_press_lock(a_button, true);
     lv_obj_set_press_lock(b_button, true);
-    lv_obj_add_event_cb(voice_button, voice_clicked, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(threads_button, threads_clicked, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(gyro_button, mouse_clicked, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(a_button, action_touch, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(b_button, action_touch, LV_EVENT_ALL, NULL);

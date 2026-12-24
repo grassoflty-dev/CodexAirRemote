@@ -1,4 +1,5 @@
 ﻿#include "ble_mouse.h"
+#include "thread_link.h"
 
 #include <stdatomic.h>
 #include "esp_bt.h"
@@ -155,6 +156,10 @@ static void schedule_adv_retry(void);
 static void gatts_event_probe(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
                               esp_ble_gatts_cb_param_t *param)
 {
+    if (thread_link_event(event, gatts_if, param))
+    {
+        return;
+    }
     switch (event) {
     case ESP_GATTS_CONNECT_EVT:
         s_gatts_if = gatts_if;
@@ -517,6 +522,7 @@ esp_err_t ble_mouse_init(void)
         ESP_LOGE(TAG, "HID init failed: %s", esp_err_to_name(err));
         goto fail;
     }
+    thread_link_init();
     const esp_timer_create_args_t fallback_args = {
         .callback = advertise_fallback_cb, .name = "ble_adv_fallback",
     };

@@ -13,6 +13,7 @@
  * Nothing here reads or writes NVS.
  */
 #include "settings_panel.h"
+#include "thread_panel.h"
 
 #include <stdbool.h>
 
@@ -499,7 +500,8 @@ static void panel_touch_cb(lv_event_t *event)
 
     if (!panel_open) {
         /* Never on the standby page: it owns the touch for its wake tap. */
-        if (app_ui_standby_active()) {
+        if (app_ui_standby_active() || thread_panel_opened())
+        {
             swipe_tracking = false;
             return;
         }
