@@ -1,7 +1,8 @@
 ﻿param(
     [switch] $Check,
     [switch] $ListDevices,
-    [switch] $Probe
+    [switch] $Probe,
+    [switch] $PanelService
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,6 +22,15 @@ $voiceThread = $null
 $voiceAccepted = $false
 $voiceError = $false
 $pendingRead = $null
+$stopSignal = $null
+$connected = $null
+$owner = $null
+$ownsBridge = $false
+
+function Test-Stop
+{
+    return $PanelService -and ($stopSignal.WaitOne(0) -or !(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue))
+}
 
 function Wait-Result($operation, [type] $type)
 {
@@ -546,9 +556,17 @@ function Connect-Board
         {
             throw 'BLE subscription failed'
         }
+        if ($connected)
+        {
+            $null = $connected.Set()
+        }
         Write-Host 'Codex Air Remote connected'
         while ($true)
         {
+            if (Test-Stop)
+            {
+                return
+            }
             $result = Wait-Result ($characteristic.ReadValueAsync('Uncached')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
             if ($result.Status -ne 'Success')
             {
@@ -606,6 +624,10 @@ function Connect-Board
     }
     finally
     {
+        if ($connected)
+        {
+            $null = $connected.Reset()
+        }
         Clear-Recording
         if ($subscription)
         {
@@ -635,6 +657,24 @@ try
         Connect-Board
         return
     }
+    if ($PanelService)
+    {
+        $owner = [Threading.Mutex]::new($false, 'Local\AirRemoteBridge')
+        try
+        {
+            $ownsBridge = $owner.WaitOne(0)
+        }
+        catch [Threading.AbandonedMutexException]
+        {
+            $ownsBridge = $true
+        }
+        if (!$ownsBridge)
+        {
+            return
+        }
+        $stopSignal = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteStop')
+        $connected = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteConnected')
+    }
     Add-Type -Path (Join-Path $PSScriptRoot "AirRemoteAudio.cs")
     Start-Server
     if ($Check)
@@ -662,7 +702,7 @@ try
         Write-Host "Codex threads: $($threads.Count), bitmap: $($page.data.Length) bytes"
         return
     }
-    while ($true)
+    while (!(Test-Stop))
     {
         try
         {
@@ -684,5 +724,21 @@ finally
             $server.Kill()
         }
         $server.Dispose()
+    }
+    if ($connected)
+    {
+        $connected.Dispose()
+    }
+    if ($stopSignal)
+    {
+        $stopSignal.Dispose()
+    }
+    if ($owner)
+    {
+        if ($ownsBridge)
+        {
+            $owner.ReleaseMutex()
+        }
+        $owner.Dispose()
     }
 }

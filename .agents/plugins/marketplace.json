@@ -1,0 +1,12 @@
+{
+  "name": "airremote-local",
+  "interface": {"displayName": "Air Remote"},
+  "plugins": [
+    {
+      "name": "codex-airremote",
+      "source": {"source": "local", "path": "./plugins/codex-airremote"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Developer Tools"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Windows 工具
 
-当前 Codex 开发版入口为 [host/thread_bridge.ps1](host/thread_bridge.ps1)，配套 [AirRemoteAudio.cs](host/AirRemoteAudio.cs) 负责音频解码。使用 Windows PowerShell 5.1 和已登录的 Codex 桌面版即可运行，详见[启动说明](../README.md#codex-开发版)。
+当前 Codex 开发版使用 [Codex Air Remote 插件](../plugins/codex-airremote/README.md)。打开面板会自动启动 [thread_bridge.ps1](host/thread_bridge.ps1)，配套 [AirRemoteAudio.cs](host/AirRemoteAudio.cs) 负责音频解码。Windows PowerShell 5.1 在后台运行，使用方法见[启动说明](../README.md#桌面插件)。
 
 ## 旧版 Windows 辅助程序
 

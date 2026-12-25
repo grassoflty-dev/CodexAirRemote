@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; --line: #8c90963b; }
+  body { margin: 0; color: CanvasText; background: Canvas; }
+  main { max-width: 720px; margin: auto; padding: 16px; }
+  header, section, .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  header { padding-bottom: 12px; justify-content: space-between; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  small, .sub { opacity: .7; font-size: 13px; }
+  section { border-top: 1px solid var(--line); padding: 16px 0; justify-content: space-between; }
+  strong { font-weight: 600; }
+  .sub { display: block; margin-top: 3px; }
+  button, input { font: inherit; padding: 7px 13px; border: 1px solid var(--line); border-radius: 9px; background: Canvas; color: inherit; }
+  button { cursor: pointer; font-weight: 550; }
+  button:hover:enabled { background: #80808018; }
+  button:disabled { cursor: default; opacity: .45; }
+  button.primary, button.primary:hover:enabled { color: white; background: #13756b; border-color: transparent; }
+  input { width: 65px; }
+  #led { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #b18738; }
+  #led.online { background: #20b77d; }
+  #result { margin: 0; padding: 12px; background: #8c909612; border-radius: 9px; overflow-wrap: anywhere; }
+  dialog { width: min(370px, 82%); border: 1px solid var(--line); border-radius: 14px; color: inherit; background: Canvas; }
+  dialog::backdrop { background: #0006; }
+  dialog .actions { justify-content: flex-end; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Codex Air Remote</h1><small>ESP32-C6-Touch-AMOLED-2.16</small></div>
+    <button data-action="scan">扫描设备</button>
+  </header>
+  <section>
+    <div><strong>蓝牙桥接</strong><span class="sub"><i id="led"></i><span id="ble">正在连接</span></span></div>
+    <div class="actions"><button data-action="pair">蓝牙设置</button><button id="toggle" data-action="stop">停止桥接</button></div>
+  </section>
+  <section>
+    <div><strong>开发板时间</strong><span id="usb" class="sub">正在检测 USB</span></div>
+    <div class="actions">
+      <label>UTC 偏移（分钟） <input id="zone" type="number" min="-720" max="840" step="1" value="480"></label>
+      <button data-action="sync" data-usb>同步时间</button>
+    </div>
+  </section>
+  <section>
+    <div><strong>固件更新</strong><span class="sub" id="firmware"></span></div>
+    <div class="actions"><button data-action="backup" data-usb>备份 NVS</button><button data-action="prepare" class="primary" data-usb>烧录固件</button></div>
+  </section>
+  <p id="result" role="status" hidden></p>
+</main>
+<dialog id="confirm">
+  <strong>确认更新开发板固件</strong>
+  <p id="target"></p>
+  <p>将先备份并校验 NVS，再写入应用分区。烧录期间请保持 USB 连接。</p>
+  <div class="actions"><button id="cancel">取消</button><button data-action="flash" class="primary">确认烧录</button></div>
+</dialog>
+<script>
+const get = id => document.getElementById(id);
+const requests = new Map();
+let nextId = 1;
+let port = null;
+let token = null;
+let busy = false;
+let initialized = false;
+let polling = 0;
+let zoneEdited = false;
+
+function notify(method, params)
+{
+  parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
+}
+
+function rpc(method, params)
+{
+  return new Promise((resolve, reject) =>
+  {
+    const id = nextId++;
+    const timer = setTimeout(() =>
+    {
+      requests.delete(id);
+      reject(new Error('设备操作超时，请重新扫描。'));
+    }, 240000);
+    requests.set(id, {resolve, reject, timer});
+    parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+  });
+}
+
+function message(text)
+{
+  get('result').textContent = text;
+  get('result').hidden = !text;
+}
+
+function show(status)
+{
+  const state = {connected: '已连接', waiting: '等待蓝牙连接', stopped: '已停止'};
+
+  port = status.usb;
+  get('usb').textContent = port ? 'USB · ' + port : '请连接 USB 数据线';
+  get('firmware').textContent = '内置版本 ' + status.firmware;
+  get('ble').textContent = state[status.bridge];
+  get('led').classList.toggle('online', status.bridge === 'connected');
+  get('toggle').dataset.action = status.bridge === 'stopped' ? 'start' : 'stop';
+  get('toggle').textContent = status.bridge === 'stopped' ? '启动桥接' : '停止桥接';
+  if (!zoneEdited)
+  {
+    get('zone').value = status.tz;
+  }
+  if (status.message)
+  {
+    message(status.message);
+  }
+  if (status.token)
+  {
+    token = status.token;
+    get('target').textContent = port + ' · ' + status.firmware;
+    get('confirm').showModal();
+  }
+}
+
+function enable()
+{
+  for (const button of document.querySelectorAll('[data-action]'))
+  {
+    button.disabled = busy || !initialized || (button.hasAttribute('data-usb') && !port);
+  }
+}
+
+async function action(name)
+{
+  if (busy || !initialized || (name === 'scan' && get('confirm').open))
+  {
+    return;
+  }
+  const args = {action: name};
+  if (port)
+  {
+    args.port = port;
+  }
+  if (name === 'sync')
+  {
+    args.zone = get('zone').valueAsNumber;
+  }
+  if (name === 'sync' && (!get('zone').value || !get('zone').checkValidity()))
+  {
+    message('请输入 -720 至 840 之间的整数分钟。');
+    return;
+  }
+  if (name === 'flash')
+  {
+    args.token = token;
+    token = null;
+    get('confirm').close();
+  }
+  busy = true;
+  enable();
+  message({flash: '正在备份、烧录和校验，请保持 USB 连接。', backup: '正在备份并校验 NVS。'}[name] || '');
+  try
+  {
+    const result = await rpc('tools/call', {name: 'device_action', arguments: args});
+    if (result.isError)
+    {
+      throw new Error(result.content[0].text);
+    }
+    show(result.structuredContent);
+    if (result.structuredContent.bridge === 'waiting' && polling < 6)
+    {
+      polling++;
+      setTimeout(() => action('scan'), 2500);
+    }
+    if (!result.structuredContent.message)
+    {
+      message('');
+    }
+  }
+  catch (error)
+  {
+    message(error.message);
+  }
+  finally
+  {
+    busy = false;
+    enable();
+  }
+}
+
+window.addEventListener('message', event =>
+{
+  if (event.source !== parent || event.data?.jsonrpc !== '2.0')
+  {
+    return;
+  }
+  const data = event.data;
+  const pending = requests.get(data.id);
+  if (pending)
+  {
+    clearTimeout(pending.timer);
+    requests.delete(data.id);
+    if (data.error)
+    {
+      pending.reject(new Error(data.error.message));
+    }
+    else
+    {
+      pending.resolve(data.result);
+    }
+  }
+  else if (data.method === 'ui/notifications/tool-result' && data.params.structuredContent)
+  {
+    show(data.params.structuredContent);
+    enable();
+  }
+});
+get('zone').oninput = () => { zoneEdited = true; };
+get('cancel').onclick = () => { get('confirm').close(); };
+for (const button of document.querySelectorAll('[data-action]'))
+{
+  button.onclick = () =>
+  {
+    polling = 0;
+    action(button.dataset.action);
+  };
+}
+enable();
+rpc('ui/initialize', {appInfo: {name: 'Air Remote', version: '1.0.0'}, appCapabilities: {}, protocolVersion: '2026-01-26'})
+  .then(() =>
+  {
+    notify('ui/notifications/initialized', {});
+    initialized = true;
+    enable();
+    action('scan');
+  })
+  .catch(error => message(error.message));
+</script>
+</body>
+</html>

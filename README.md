@@ -4,13 +4,13 @@
 
 主页提供 Codex 和 Mouse 两个独立入口。Codex 使用开发板的 ES7210 麦克风，经加密蓝牙把录音送到 Windows。桥接程序在内存中解码音频，点击 Send 后才调用已登录的 Codex App Server 实时语音接口。语音理解由 Codex 云端完成，无需本地语音模型、Python 或虚拟声卡。下方 DSH 安装说明仅适用于此前发布的插件和配套固件。
 
-在新电脑上安装 [ESP-IDF 5.5.5](https://github.com/espressif/esp-idf/releases/tag/v5.5.5) 和 [Codex 桌面版](https://developers.openai.com/codex/app/)。从 ESP-IDF PowerShell 在仓库根目录执行 `idf.py -C firmware build`，再按[固件指南](firmware/README.md#烧录)烧录。组件版本由 `firmware/dependencies.lock` 锁定。
+### 桌面插件
 
-Windows 蓝牙配对 Codex Air Remote 后，打开已登录的 Codex 桌面版。在仓库根目录运行以下命令，保持桥接窗口打开。
+在 Windows 版 Codex 打开本仓库，进入 **插件 → Air Remote → Codex Air Remote**，安装已打包的插件。新建本地对话，输入“打开 Air Remote 设备面板”。面板会启动后台桥接，显示蓝牙状态和 USB 端口。首次配对可点“蓝牙设置”，在 Windows 中选择 Codex Air Remote。重新打开面板会复用正在运行的桥接。
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\host\thread_bridge.ps1
-```
+使用面板的“同步时间”写入当前 UTC 时间和所选显示时区。已安装相同分区表的 C6 开发板可通过“烧录固件”更新。确认后，插件会先备份 NVS 并校验分区表，只写应用分区，最后校验固件、NVS 和启动状态。备份留在本机的 `%LOCALAPPDATA%\CodexAirRemote`。首次安装或布局不同请参照[固件指南](firmware/README.md#烧录)。
+
+安装包内含桥接程序、解码器、esptool 和固件，使用时无需单独启动命令行。源码构建与打包见[插件开发说明](plugins/codex-airremote/README.md)。
 
 - 点击 Mouse 进入无线鼠标页。Start Gyro 和 Stop Gyro 控制光标移动，A/B 分别为左键和右键，陀螺仪关闭时也能点击。点击左上角、从左边缘右滑或底部上滑返回首页，同时停止陀螺仪并释放按键。
 - 点击主页 Codex 进入列表。上下滑动或点击相邻标题移动选中项。点击中间标题请求桌面打开该会话并进入操作页。
@@ -41,6 +41,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\host\thread_br
 | [DSH 插件](plugins/dsh-airremote/README.md) | USB 烧录及校时、板端语音直连、虚拟麦克风；分发包内含预构建插件代码与固件镜像 |
 | [ESP32-C6 固件](firmware/README.md) | 板级驱动、480×480 触屏 UI、待机时钟、BLE HID 鼠标、语音通道；使用 ESP-IDF 5.5.5 |
 | [开发进度](docs/开发进度.md) | 当前状态、真机验证和历史故障记录 |
+| [Codex 插件](plugins/codex-airremote/README.md) | Windows 设备面板、桥接、校时和烧录 |
 | [Windows 桥接工具](windows/host/thread_bridge.ps1) | Codex 会话、蓝牙和云端语音，配套解码器为 `AirRemoteAudio.cs` |
 | [旧 Windows 辅助程序](windows/README.md) | 历史代码 |
 
