@@ -1,4 +1,5 @@
-﻿$ticket = $null
+﻿. (Join-Path $PSScriptRoot 'wifi.ps1')
+$ticket = $null
 
 function Invoke-DeviceAction($argsIn)
 {
@@ -9,7 +10,7 @@ function Invoke-DeviceAction($argsIn)
     {
         $script:ticket = $null
     }
-    if ($action -in 'sync', 'backup', 'prepare', 'flash')
+    if ($action -in 'sync', 'backup', 'prepare', 'flash', 'wifi')
     {
         if ($port -notmatch '^COM[0-9]+$' -or (Get-UsbPort) -ne $port)
         {
@@ -31,6 +32,10 @@ function Invoke-DeviceAction($argsIn)
             }
             $null = Invoke-Board $port $zone $true
             $message = '开发板时间和时区已更新。'
+        }
+        'wifi'
+        {
+            $message = Set-BoardWifi $port $argsIn.ssid
         }
         'prepare'
         {
@@ -57,6 +62,10 @@ function Invoke-DeviceAction($argsIn)
     }
     $status = Get-Status
     $status.message = $message
+    if ($action -eq 'sync')
+    {
+        $status.tz = $zone
+    }
     if ($action -eq 'prepare')
     {
         $status.token = $script:ticket.key
@@ -65,10 +74,9 @@ function Invoke-DeviceAction($argsIn)
     return $status
 }
 
-
 function Invoke-Action($argsIn)
 {
-    if ($argsIn.action -notin 'sync', 'prepare', 'backup', 'flash')
+    if ($argsIn.action -notin 'sync', 'prepare', 'backup', 'flash', 'wifi')
     {
         return Invoke-DeviceAction $argsIn
     }

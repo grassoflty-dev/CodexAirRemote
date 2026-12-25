@@ -89,6 +89,7 @@ function Invoke-PanelAction([string] $action, [string] $token = '')
         stop = '正在停止桥接…'
         pair = '正在打开 Windows 蓝牙设置…'
         sync = '正在同步时间和时区…'
+        wifi = '请在本机窗口填写 Wi-Fi 信息。'
         prepare = '正在核对设备和固件…'
         backup = '正在备份并校验 NVS…'
         flash = '正在备份、烧录和校验。请保持 USB 连接。'
@@ -172,8 +173,8 @@ function Complete-Action
 
 function Initialize-Panel
 {
-    $header = New-Label 'Codex Air Remote' 24 14 310
-    $board = New-Label 'ESP32-C6-Touch-AMOLED-2.16' 24 47 310
+    $header = New-Label 'Codex Air Remote' 24 14 210
+    $board = New-Label 'ESP32-C6-Touch-AMOLED-2.16' 24 47 295
     $ble = New-Label '蓝牙桥接' 24 100 140
     $clock = New-Label '时间和时区' 24 192 140
     $offset = New-Label 'UTC 偏移（分钟）' 197 192 170
@@ -194,7 +195,8 @@ function Initialize-Panel
     $zone.Increment = 15
     $zone.Value = [int][DateTimeOffset]::Now.Offset.TotalMinutes
     $form.Controls.Add($zone)
-    $scan = New-Button '扫描设备' 344 24 112 'scan'
+    $wifi = New-Button 'Wi-Fi 配置' 240 14 101 'wifi'
+    $scan = New-Button '扫描设备' 350 14 106 'scan'
     $pair = New-Button '蓝牙设置' 214 114 112 'pair'
     $script:toggle = New-Button '启动桥接' 344 114 112 'start'
     $sync = New-Button '同步时间' 344 217 112 'sync'
@@ -202,8 +204,8 @@ function Initialize-Panel
     $flash = New-Button '烧录固件' 344 298 112 'prepare'
     $flash.BackColor = $accent
     $flash.ForeColor = $white
-    $script:buttons = @($scan, $pair, $toggle, $sync, $backup, $flash)
-    $script:usbButtons = @($sync, $backup, $flash)
+    $script:buttons = @($scan, $pair, $toggle, $sync, $backup, $flash, $wifi)
+    $script:usbButtons = @($sync, $backup, $flash, $wifi)
     $script:feedback = New-Label '' 24 367 432
     $feedback.Height = 68
     $feedback.ForeColor = $muted

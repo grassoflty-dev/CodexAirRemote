@@ -106,6 +106,10 @@ function Read-Reply($serial, [string] $request, [string] $expected)
             {
                 return $line
             }
+            if ($line -match '^AR1 WIFI (INVALID|STORE FAILED)$')
+            {
+                throw '开发板拒绝保存 Wi-Fi 配置。'
+            }
             if ($line -match '^AR1[ZT] ERR')
             {
                 throw '开发板拒绝校时请求。'
@@ -122,7 +126,7 @@ function Read-Reply($serial, [string] $request, [string] $expected)
     throw '开发板未响应，请检查 USB 数据线和固件。'
 }
 
-function Invoke-Board([string] $port, [int] $zone, [bool] $sync)
+function Invoke-Board([string] $port, [int] $zone, [bool] $sync, [string] $wifi, [string] $expected)
 {
     $serial = [IO.Ports.SerialPort]::new($port, 115200)
     try
@@ -131,12 +135,21 @@ function Invoke-Board([string] $port, [int] $zone, [bool] $sync)
         $serial.WriteTimeout = 1000
         $serial.Open()
         $ready = Read-Reply $serial 'AR1?' '^AR1 READY [0-7] [0-9a-fA-F]{12}$'
+        if ($expected -and $ready -ne $expected)
+        {
+            throw '开发板身份已变化，请重新扫描。'
+        }
+        if ($wifi)
+        {
+            $null = Read-Reply $serial $wifi '^AR1 WIFI OK$'
+        }
         if ($sync)
         {
             $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             $null = Read-Reply $serial "AR1T $now" "^AR1T OK $now$"
             $null = Read-Reply $serial "AR1Z $zone" "^AR1Z OK $zone$"
         }
+
         return $ready
     }
     finally
