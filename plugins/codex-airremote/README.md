@@ -4,14 +4,14 @@
 
 ## 使用
 
-1. 安装完整插件包，或在已完成打包的项目中打开“插件 → Air Remote → Codex Air Remote”安装。
+1. 在 Codex 桌面版“插件”中添加 Git 插件源 `https://github.com/grassoflty-dev/CodexAirRemote.git`。选中 Air Remote，安装 Codex Air Remote。已打开本仓库时可直接使用项目插件源。
 2. 新建本地对话，输入“打开 Air Remote 设备面板”。面板会启动桥接，退出桌面版时桥接也会结束。可以在面板中手动停止或重新启动。
 3. 使用蓝牙设置完成首次配对。连接 USB 后可扫描设备、校时和备份。固件更新需要再次确认，目标限于兼容布局的 C6 设备。
 4. NVS 备份保存在本机 `%LOCALAPPDATA%\CodexAirRemote`，其中含设备配置及凭据。
 
 ## 维护者打包
 
-在仓库根目录使用 ESP-IDF 5.5.5 构建，并运行以下命令。发布时保留完整插件目录及 `host/runtime`，并附上仓库的 `.agents/plugins/marketplace.json`。运行时目录由打包脚本生成，源代码仓库忽略这些文件。
+在仓库根目录使用 ESP-IDF 5.5.5 构建，并运行以下命令。发布时保留完整插件目录及 `host/runtime`，并附上仓库的 `.agents/plugins/marketplace.json`。运行时目录由打包脚本生成并随 Git 仓库分发。安装时无需执行构建或打包脚本。
 
 ```powershell
 idf.py -C firmware build
@@ -20,4 +20,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremot
 
 打包脚本校验 [esptool 5.4.0 Windows x64](https://github.com/espressif/esptool/releases/tag/v5.4.0) 压缩包 SHA-256，复制固件、分区表和 `windows/host` 下的桥接与解码器。更新插件后请重新安装以刷新 Codex 的插件缓存。
 
-在另一台 Windows 电脑上使用时，解压完整安装包，在 Codex 中打开解压后的根目录并从项目插件源安装。源码目录中的运行文件由打包生成。
+## 内置文件
+
+- 固件源版本为 `168fd22`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
+- `host/runtime/manifest.json` 记录每个运行文件的 SHA-256。Git 保留原始字节，确保跨电脑校验一致。
+- 烧录工具采用乐鑫发布的 [Windows x64 esptool 5.4.0](https://github.com/espressif/esptool/releases/tag/v5.4.0)，[源码](https://github.com/espressif/esptool/tree/v5.4.0)和[许可证](host/runtime/LICENSE)可查阅。

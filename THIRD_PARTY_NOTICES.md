@@ -4,6 +4,10 @@
 
 本仓库包含两个工程（`windows/` Windows 辅助程序、`firmware/` **ESP32-C6-Touch-AMOLED-2.16** 固件）；迁移前的 ESP32-S3 归档工程已移出仓库，仅本机 `archive_local/` 保留，不在仓库内。SDK、托管组件缓存、Python 环境、VB-CABLE 和 Codex 本体不随源码仓库提交。
 
+## Codex 插件内置工具
+
+`plugins/codex-airremote/host/runtime/esptool.exe` 来自乐鑫 [esptool v5.4.0 Windows x64 官方发布包](https://github.com/espressif/esptool/releases/tag/v5.4.0)。对应[源码](https://github.com/espressif/esptool/tree/v5.4.0)和 [GPL-2.0 许可证](plugins/codex-airremote/host/runtime/LICENSE)随版本提供。打包过程校验原始压缩包 SHA-256，插件运行时校验独立工具和固件文件。
+
 ## 固件依赖（`firmware/`）
 
 ### 工具链（Windows 全局安装）

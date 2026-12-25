@@ -62,5 +62,6 @@ desktop.ini
 # Built plugin JS is shipped so git installs work without a build step.
 !/plugins/dsh-airremote/lib/
 
-# Codex plugin generated runtime
-/plugins/codex-airremote/host/runtime/
+# Codex plugin release files
+!/plugins/codex-airremote/host/runtime/codex_air_remote.bin
+!/plugins/codex-airremote/host/runtime/partition-table.bin
