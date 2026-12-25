@@ -3,6 +3,7 @@ $encoding = [Text.UTF8Encoding]::new($false)
 [Console]::InputEncoding = $encoding
 [Console]::OutputEncoding = $encoding
 . (Join-Path $PSScriptRoot 'device.ps1')
+. (Join-Path $PSScriptRoot 'actions.ps1')
 
 $uri = 'ui://airremote/device.html'
 $mime = 'text/html;profile=mcp-app'
@@ -29,70 +30,34 @@ $actionTool = @{
     }
     _meta = @{ui = @{visibility = @('app')}}
 }
-$ticket = $null
 
-function Invoke-Action($argsIn)
+function Start-Tray
 {
-    $action = $argsIn.action
-    $port = $argsIn.port
-    $message = ''
-    if ($action -notin 'flash', 'scan')
+    if (!(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue))
     {
-        $script:ticket = $null
+        return
     }
-    if ($action -in 'sync', 'backup', 'prepare', 'flash')
+    $trayFile = Join-Path $PSScriptRoot 'tray.ps1'
+    $arguments = '-NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "{0}"' -f $trayFile
+
+    try
     {
-        if ($port -notmatch '^COM[0-9]+$' -or (Get-UsbPort) -ne $port)
+        $mutex = [Threading.Mutex]::OpenExisting('Local\AirRemoteTray')
+        $mutex.Dispose()
+    }
+    catch [Threading.WaitHandleCannotBeOpenedException]
+    {
+        $shell = New-Object -ComObject Shell.Application
+
+        try
         {
-            throw '请重新扫描 USB 设备。'
+            $shell.ShellExecute((Join-Path $PSHOME 'powershell.exe'), $arguments, $PSScriptRoot, 'open', 0)
+        }
+        finally
+        {
+            $null = [Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
         }
     }
-    switch ($action)
-    {
-        'scan' {}
-        'start' { Start-Bridge }
-        'stop' { Stop-Bridge }
-        'pair' { Start-Process 'ms-settings:bluetooth' }
-        'sync'
-        {
-            $zone = [int]$argsIn.zone
-            if ($null -eq $argsIn.zone -or $zone -lt -720 -or $zone -gt 840)
-            {
-                throw '时区偏移范围为 -720 至 840 分钟。'
-            }
-            $null = Invoke-Board $port $zone $true
-            $message = '开发板时间和时区已更新。'
-        }
-        'prepare'
-        {
-            Test-Bundle
-            $ready = Invoke-Board $port 0 $false
-            $script:ticket = @{
-                port = $port; device = $ready; key = [guid]::NewGuid().ToString()
-                expires = [DateTime]::UtcNow.AddMinutes(2)
-            }
-        }
-        'backup' { $message = Update-Board $port $false }
-        'flash'
-        {
-            $previous = $script:ticket
-            $script:ticket = $null
-            if (!$previous -or $previous.key -ne $argsIn.token -or $previous.port -ne $port -or
-                $previous.expires -lt [DateTime]::UtcNow -or $previous.device -ne (Invoke-Board $port 0 $false))
-            {
-                throw '设备或确认状态已变化，请重新确认。'
-            }
-            $message = Update-Board $port $true
-        }
-        default { throw '未知操作。' }
-    }
-    $status = Get-Status
-    $status.message = $message
-    if ($action -eq 'prepare')
-    {
-        $status.token = $script:ticket.key
-    }
-    return $status
 }
 
 function Invoke-Tool($params)
@@ -123,10 +88,12 @@ function Invoke-Request($request)
     {
         'initialize'
         {
+            Start-Tray
+
             return @{
                 protocolVersion = $request.params.protocolVersion
                 capabilities = @{tools = @{}; resources = @{}}
-                serverInfo = @{name = 'codex-airremote'; version = '1.0.0'}
+                serverInfo = @{name = 'codex-airremote'; version = '1.1.1'}
             }
         }
         'ping' { return @{} }

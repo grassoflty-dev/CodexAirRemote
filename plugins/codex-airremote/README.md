@@ -1,13 +1,14 @@
 # Codex Air Remote 设备面板
 
-适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。使用本地 Codex 对话打开设备面板。语音通过已登录的 Codex 实时会话发送。
+适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。语音通过已登录的 Codex 实时会话发送。
 
 ## 使用
 
 1. 在 Codex 桌面版“插件”中添加 Git 插件源 `https://github.com/grassoflty-dev/CodexAirRemote.git`。选中 Air Remote，安装 Codex Air Remote。已打开本仓库时可直接使用项目插件源。
-2. 新建本地对话，输入“打开 Air Remote 设备面板”。面板会启动桥接，退出桌面版时桥接也会结束。可以在面板中手动停止或重新启动。
-3. 使用蓝牙设置完成首次配对。连接 USB 后可扫描设备、校时和备份。固件更新需要再次确认，目标限于兼容布局的 C6 设备。
-4. NVS 备份保存在本机 `%LOCALAPPDATA%\CodexAirRemote`，其中含设备配置及凭据。
+2. Codex 加载插件服务后，单击 Windows 通知区域的绿色 Air Remote 图标。若未看到图标，请展开隐藏图标。首次安装后仍未出现时，重新启动 Codex 桌面版。
+3. 托盘自动启动桥接，关闭窗口会收起面板。通过面板可以启停桥接，右键托盘图标选择“退出 Air Remote”可关闭托盘和桥接。退出桌面版时托盘也会结束。
+4. 使用蓝牙设置完成首次配对。连接 USB 后可扫描设备、校时和备份。固件更新需要再次确认，目标限于兼容布局的 C6 设备。
+5. NVS 备份保存在本机 `%LOCALAPPDATA%\CodexAirRemote`，其中含设备配置及凭据。
 
 ## 维护者打包
 

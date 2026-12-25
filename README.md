@@ -12,7 +12,9 @@
 https://github.com/grassoflty-dev/CodexAirRemote.git
 ```
 
-在 **Air Remote** 插件源中安装 **Codex Air Remote**。如果已打开本仓库，可直接选择项目插件源。新建本地对话，输入“打开 Air Remote 设备面板”。面板会自动启动桥接，显示蓝牙状态和 USB 端口。首次配对可点“蓝牙设置”，在 Windows 中选择 Codex Air Remote。
+在 **Air Remote** 插件源中安装 **Codex Air Remote**。已打开本仓库时可直接选择项目插件源。Codex 加载插件服务时，Windows 通知区域会出现绿色的 Air Remote 图标。单击图标即可进入配置面板，找不到时请展开任务栏的隐藏图标。若刚安装后尚未出现图标，请重新启动 Codex 桌面版。
+
+面板自动启动蓝牙桥接，显示连接状态和 USB 端口。首次配对可点“蓝牙设置”，在 Windows 中选择 Codex Air Remote。关闭面板会收起窗口，右键托盘图标选择“退出 Air Remote”会停止桥接并退出。
 
 使用面板的“同步时间”写入当前 UTC 时间和所选显示时区。已安装相同分区表的 C6 开发板可通过“烧录固件”更新。确认后，插件会先备份 NVS 并校验分区表，只写应用分区，最后校验固件、NVS 和启动状态。备份留在本机的 `%LOCALAPPDATA%\CodexAirRemote`。首次安装或布局不同请参照[固件指南](firmware/README.md#烧录)。
 
