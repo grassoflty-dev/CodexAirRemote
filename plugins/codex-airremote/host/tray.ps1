@@ -14,6 +14,8 @@ $port = $null
 $operation = ''
 $exitRequested = $false
 $lastStatus = ''
+$voiceReady = $false
+$voiceNotice = ''
 $nextRefresh = [DateTime]::UtcNow
 $trayIcon = $null
 $hostPath = $PSScriptRoot
@@ -83,7 +85,9 @@ function Show-Panel
 function Invoke-PanelAction([string] $action, [string] $token = '')
 {
     $arguments = @{action = $action; port = $port; zone = [int]$zone.Value; token = $token}
+    $answer = $null
     $messages = @{
+        voice = '正在下载并校验 VB-CABLE。请在 Windows 提示时授权，然后点击 Install Driver。'
         scan = '正在扫描设备…'
         start = '正在启动桥接…'
         stop = '正在停止桥接…'
@@ -99,6 +103,23 @@ function Invoke-PanelAction([string] $action, [string] $token = '')
     {
         return
     }
+    if ($action -eq 'voice')
+    {
+        if ($voiceReady)
+        {
+            $feedback.Text = '请在 Codex 设置中将麦克风选为 CABLE Output (VB-Audio Virtual Cable)。'
+            $feedback.ForeColor = $muted
+
+            return
+        }
+        $answer = [Windows.Forms.MessageBox]::Show($form,
+            "下载并安装 VB-Audio 的 VB-CABLE 驱动？`n`n需要管理员授权。请在安装窗口点击 Install Driver，完成后重启电脑。",
+            '配置语音', 'YesNo', 'Question', 'Button2')
+        if ($answer -ne 'Yes')
+        {
+            return
+        }
+    }
     $script:operation = $action
     if ($action -ne 'scan' -or !$port)
     {
@@ -107,7 +128,14 @@ function Invoke-PanelAction([string] $action, [string] $token = '')
     $feedback.ForeColor = $muted
     Set-Busy $true
     $worker.Commands.Clear()
-    $null = $worker.AddCommand('Invoke-Action').AddArgument($arguments)
+    if ($action -eq 'voice')
+    {
+        $null = $worker.AddCommand('Install-VoiceDriver')
+    }
+    else
+    {
+        $null = $worker.AddCommand('Invoke-Action').AddArgument($arguments)
+    }
     $script:task = $worker.BeginInvoke()
 }
 
@@ -124,6 +152,11 @@ function Update-Panel($status)
     $toggle.Text = if ($status.bridge -eq 'stopped') { '启动桥接' } else { '停止桥接' }
     $toggle.Tag = if ($status.bridge -eq 'stopped') { 'start' } else { 'stop' }
     $firmware.Text = "内置固件  $($status.firmware)"
+    $script:voiceReady = $status.voiceReady
+    if ($voiceReady)
+    {
+        $script:voiceNotice = ''
+    }
     $tray.Text = "Air Remote · $($bridgeState.Text)"
     if ($status.message)
     {
@@ -132,7 +165,7 @@ function Update-Panel($status)
     $feedback.Text = $lastStatus
     if ($status.voice -and !$status.message)
     {
-        $feedback.Text = $status.voice
+        $feedback.Text = if ($voiceNotice) { $voiceNotice } else { $status.voice }
         $feedback.ForeColor = $muted
     }
 }
@@ -149,13 +182,29 @@ function Complete-Action
         {
             throw $worker.Streams.Error[0].Exception
         }
-        Update-Panel $result[0]
+        if ($operation -eq 'voice')
+        {
+            $script:voiceNotice = $result[0]
+            $feedback.Text = $voiceNotice
+            $script:nextRefresh = [DateTime]::UtcNow.AddSeconds(5)
+        }
+        else
+        {
+            Update-Panel $result[0]
+        }
     }
     catch
     {
         $feedback.Text = $_.Exception.GetBaseException().Message
+        if ($operation -eq 'voice')
+        {
+            $script:voiceNotice = $feedback.Text
+        }
+        else
+        {
+            $script:lastStatus = $feedback.Text
+        }
         $feedback.ForeColor = [Drawing.Color]::Firebrick
-        $script:lastStatus = $feedback.Text
         $script:nextRefresh = [DateTime]::UtcNow.AddSeconds(10)
     }
     finally
@@ -209,16 +258,16 @@ function Initialize-Panel
     $flash = New-Button '烧录固件' 344 298 112 'prepare'
     $flash.BackColor = $accent
     $flash.ForeColor = $white
-    $script:buttons = @($scan, $pair, $toggle, $sync, $backup, $flash, $wifi)
+    $driver = New-Button '配置语音' 344 366 112 'voice'
+    $script:buttons = @($scan, $pair, $toggle, $sync, $backup, $flash, $wifi, $driver)
     $script:usbButtons = @($sync, $backup, $flash, $wifi)
     $mic = New-Label '开发板麦克风' 24 367 170
-    $driver = [Windows.Forms.Button]::new()
-    $driver.Text = '获取 VB-CABLE'
-    $driver.SetBounds(296, 366, 160, 36)
-    $driver.FlatStyle = 'Flat'
-    $driver.BackColor = $white
-    $driver.Add_Click({ Start-Process 'https://vb-audio.com/Cable/' })
-    $form.Controls.Add($driver)
+    $vendor = [Windows.Forms.LinkLabel]::new()
+    $vendor.Text = 'VB-Audio 官网'
+    $vendor.SetBounds(214, 367, 122, 32)
+    $vendor.TextAlign = 'MiddleCenter'
+    $vendor.Add_LinkClicked({ Start-Process 'https://vb-audio.com/Cable/' })
+    $form.Controls.Add($vendor)
     $script:feedback = New-Label '' 24 417 432
     $feedback.Height = 68
     $feedback.ForeColor = $muted
@@ -256,6 +305,7 @@ try
         $ErrorActionPreference = 'Stop'
         . (Join-Path $folder 'device.ps1')
         . (Join-Path $folder 'actions.ps1')
+        . (Join-Path $folder 'voice-setup.ps1')
         Test-Bundle
     }, $false).AddArgument($hostPath)
     $null = $worker.Invoke()

@@ -30,15 +30,21 @@ function Get-BridgeState
     }
 }
 
-function Get-VoiceStatus
+function Test-VoiceReady
 {
     if (!('CablePlayback' -as [type]))
     {
         Add-Type -Path (Join-Path $runtime 'CablePlayback.cs')
     }
-    if (![CablePlayback]::Available())
+
+    return [CablePlayback]::Available()
+}
+
+function Get-VoiceStatus([bool] $ready = (Test-VoiceReady))
+{
+    if (!$ready)
     {
-        return '请安装 VB-CABLE 并重启，再在 Codex 麦克风设置中选择 CABLE Output。'
+        return '未检测到 VB-CABLE。请在托盘面板点击“配置语音”，安装后重启电脑。'
     }
 
     return 'VB-CABLE 已检测到。请在 Codex 麦克风设置中选择 CABLE Output。'
@@ -99,10 +105,13 @@ function Get-UsbPort
 
 function Get-Status
 {
+    $ready = Test-VoiceReady
+
     return @{
         usb = Get-UsbPort
         bridge = Get-BridgeState
-        voice = Get-VoiceStatus
+        voice = Get-VoiceStatus $ready
+        voiceReady = $ready
         firmware = $manifest.firmware
         tz = [int][DateTimeOffset]::Now.Offset.TotalMinutes
     }
