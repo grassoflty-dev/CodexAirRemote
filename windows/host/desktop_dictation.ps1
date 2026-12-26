@@ -6,6 +6,9 @@ public static class AirRemoteWindow
 {
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr window, uint flags);
 }
 "@
 
@@ -61,29 +64,39 @@ function Find-DictationEditor($button)
 # 只操作当前前台的 Codex 会话，避免把录音送到其他窗口或覆盖已有草稿。
 function Get-DictationWindow([string] $title)
 {
-    $handle = [AirRemoteWindow]::GetForegroundWindow()
-    $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
-    $desktop = Get-Process -Id $window.Current.ProcessId
+    $foreground = [AirRemoteWindow]::GetForegroundWindow()
+    $handle = [AirRemoteWindow]::GetAncestor($foreground, 2)
+    $window = $null
+    $desktop = $null
     $filter = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::AutomationIdProperty, 'RootWebArea')
-    $documents = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $filter) |
-        Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -ceq $title })
+    $documents = @()
 
+    if ($handle -eq [IntPtr]::Zero)
+    {
+        throw '未找到前台窗口，请打开目标 Codex 会话。'
+    }
+    # Electron 的渲染子窗口也可能获得焦点，按 GA_ROOT 找到所属的桌面窗口。
+    $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+    $desktop = Get-Process -Id $window.Current.ProcessId
     if ($desktop.Path -ne (Join-Path $root 'ChatGPT.exe'))
     {
         throw '请将 Codex 桌面窗口置于前台，再发送录音。'
     }
-    if (!$title -or $documents.Count -ne 1)
+    $documents = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $filter) |
+        Where-Object { !$_.Current.IsOffscreen })
+    if (!$title -or $documents.Count -ne 1 -or $documents[0].Current.Name -cne $title)
     {
         throw '请在桌面端打开与开发板相同的会话，等输入框加载完成后再发送。'
     }
 
-    return $window
+    return $documents[0]
 }
 
 function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
 {
     $window = $null
+    $windowId = $null
     $desktopExe = Join-Path $root 'ChatGPT.exe'
     $editor = $null
     $start = $null
@@ -122,6 +135,7 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
     {
         throw '无法识别听写按钮旁的输入框。请重新打开目标会话。'
     }
+    $windowId = $window.GetRuntimeId() -join '.'
     $draft = $editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
     if (![string]::IsNullOrWhiteSpace($draft))
     {
@@ -157,7 +171,7 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
         $send = Find-DictationButton $active 'Send'
         if (![CablePlayback]::IsCapturing($desktopExe) -or !$send -or !$cancel -or !$recordingId -or
             ($cancel.GetRuntimeId() -join '.') -ne $recordingId -or
-            $active.Current.NativeWindowHandle -ne $window.Current.NativeWindowHandle)
+            ($active.GetRuntimeId() -join '.') -ne $windowId)
         {
             throw '听写会话已变化，已停止发送。'
         }
