@@ -45,9 +45,13 @@ function Get-DictationWindow([string] $title)
     $documents = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $filter) |
         Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -ceq $title })
 
-    if ($desktop.Path -ne (Join-Path $root 'ChatGPT.exe') -or !$title -or $documents.Count -ne 1)
+    if ($desktop.Path -ne (Join-Path $root 'ChatGPT.exe'))
     {
-        throw '请先在桌面端打开选中的 Codex 会话。'
+        throw '请将 Codex 桌面窗口置于前台，再发送录音。'
+    }
+    if (!$title -or $documents.Count -ne 1)
+    {
+        throw '请在桌面端打开与开发板相同的会话，等输入框加载完成后再发送。'
     }
 
     return $window
@@ -55,13 +59,13 @@ function Get-DictationWindow([string] $title)
 
 function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
 {
-    $window = Get-DictationWindow $title
+    $window = $null
     $desktopExe = Join-Path $root 'ChatGPT.exe'
     $editor = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ClassNameProperty, 'ProseMirror')
-    $inputs = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $editor) |
-        Where-Object { !$_.Current.IsOffscreen })
-    $start = Find-DictationButton $window 'Start'
+    $inputs = @()
+    $start = $null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $cancel = $null
     $recordingId = $null
     $sent = $false
@@ -70,9 +74,29 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
     {
         throw '请先安装 VB-CABLE 并在 Codex 中选用 CABLE Output。'
     }
-    if (!$start -or $inputs.Count -ne 1 -or (Find-DictationButton $window 'Cancel'))
+    do
     {
-        throw '当前会话无法开始听写。'
+        $window = Get-DictationWindow $title
+        $inputs = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $editor) |
+            Where-Object { !$_.Current.IsOffscreen })
+        $start = Find-DictationButton $window 'Start'
+        if (Find-DictationButton $window 'Cancel')
+        {
+            throw '桌面正在听写。请先结束当前听写，再从开发板发送。'
+        }
+        if ($start -and $inputs.Count -eq 1)
+        {
+            break
+        }
+        Start-Sleep -Milliseconds 150
+    } while ($clock.ElapsedMilliseconds -lt 2500)
+    if ($inputs.Count -ne 1)
+    {
+        throw '无法唯一识别 Codex 输入框。请关闭其他编辑面板，重新打开目标会话。'
+    }
+    if (!$start)
+    {
+        throw '未找到可用的“听写”按钮。请清空输入框，等待回答结束后再发送。'
     }
     $draft = $inputs[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
     if (![string]::IsNullOrWhiteSpace($draft))
@@ -82,7 +106,7 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
     try
     {
         $start.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $clock.Restart()
         do
         {
             Start-Sleep -Milliseconds 100

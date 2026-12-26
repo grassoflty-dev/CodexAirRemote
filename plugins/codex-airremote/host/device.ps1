@@ -42,9 +42,22 @@ function Test-VoiceReady
 
 function Get-VoiceStatus([bool] $ready = (Test-VoiceReady))
 {
+    $errorPath = Join-Path $storage 'voice-error.txt'
+
     if (!$ready)
     {
         return '未检测到 VB-CABLE。请在托盘面板点击“配置语音”，安装后重启电脑。'
+    }
+    if ([IO.File]::Exists($errorPath))
+    {
+        try
+        {
+            return '上次语音操作。' + [IO.File]::ReadAllText($errorPath)
+        }
+        catch [IO.IOException]
+        {
+            # 重新录音时，桥接可能刚清除上次的错误。
+        }
     }
 
     return 'VB-CABLE 已检测到。请在 Codex 麦克风设置中选择 CABLE Output。'

@@ -24,6 +24,30 @@ $stopSignal = $null
 $connected = $null
 $owner = $null
 $ownsBridge = $false
+$voiceErrorPath = Join-Path $env:LOCALAPPDATA 'CodexAirRemote\voice-error.txt'
+
+function Set-VoiceError([string] $message)
+{
+    if (!$PanelService)
+    {
+        return
+    }
+    try
+    {
+        if (!$message)
+        {
+            [IO.File]::Delete($voiceErrorPath)
+
+            return
+        }
+        $null = [IO.Directory]::CreateDirectory((Split-Path $voiceErrorPath))
+        [IO.File]::WriteAllText($voiceErrorPath, $message, $utf8)
+    }
+    catch
+    {
+        Write-Warning '无法保存语音状态。'
+    }
+}
 
 function Test-Stop
 {
@@ -313,13 +337,20 @@ function Send-Question($item)
 {
     if (!$recording.ended -or $recording.invalid -or $recording.next -lt 5)
     {
-        throw 'Incomplete board recording'
+        throw '录音不完整，请靠近电脑，重新录制至少一秒。'
     }
-    $pcm = [AirRemoteAudio]::Decode($recording.data.ToArray())
+    try
+    {
+        $pcm = [AirRemoteAudio]::Decode($recording.data.ToArray())
+    }
+    catch
+    {
+        throw '录音太轻或数据无效，请靠近开发板麦克风重新录制。'
+    }
     $current = (Invoke-Rpc 'thread/read' @{threadId = $item.id; includeTurns = $false}).thread
     if ($current.id -ne $item.id -or $current.status.type -eq 'active' -or (Get-State $current) -in '回答中', '等待确认')
     {
-        throw 'Selected Codex thread is busy or unavailable'
+        throw '会话正在回答或等待确认，请等会话空闲后再发送。'
     }
     if (!$current.name -or @($threads | Where-Object { $_.name -eq $current.name }).Count -ne 1)
     {
@@ -337,6 +368,8 @@ function Send-Question($item)
             return $true
         }
     } while ($deadline.ElapsedMilliseconds -lt 12000)
+
+    Set-VoiceError '未确认消息是否发送成功。请先检查桌面会话，避免重复发送。'
 
     return $false
 }
@@ -401,6 +434,7 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
     }
     if ($command -eq 4)
     {
+        Set-VoiceError ''
         if (![CablePlayback]::Available())
         {
             throw '请先安装 VB-CABLE 并在 Codex 中选用 CABLE Output。'
@@ -418,7 +452,7 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
         {
             if (!$recording -or $recording.threadId -ne $item.id)
             {
-                throw 'Recording is not bound to this thread'
+                throw '录音与目标会话不匹配，请重新选择会话并录音。'
             }
             if (!(Send-Question $item))
             {
@@ -574,6 +608,10 @@ function Connect-Board
                 catch
                 {
                     Write-Warning $_.Exception.Message
+                    if ($command -in 4, 5)
+                    {
+                        Set-VoiceError ($_.Exception.GetBaseException().Message)
+                    }
                     $reply = @{flags = 4; data = [byte[]]::new(0)}
                 }
                 Write-Reply $characteristic $id $reply
@@ -647,6 +685,7 @@ try
         }
         $stopSignal = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteStop')
         $connected = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteConnected')
+        Set-VoiceError ''
     }
     Add-Type -Path (Join-Path $PSScriptRoot "AirRemoteAudio.cs")
     Add-Type -Path (Join-Path $PSScriptRoot "CablePlayback.cs")
