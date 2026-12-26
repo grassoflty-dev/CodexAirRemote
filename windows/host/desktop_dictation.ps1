@@ -34,6 +34,30 @@ function Find-DictationButton($window, [string] $operation)
     }
 }
 
+# 只检查听写按钮所在的输入区。编辑器获得焦点时会附加 ProseMirror-focused 类名。
+function Find-DictationEditor($button)
+{
+    $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+    $composer = $walker.GetParent($button)
+    $filter = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+    $editors = @()
+
+    if (!$composer)
+    {
+        return
+    }
+    $editors = @($composer.FindAll([Windows.Automation.TreeScope]::Descendants, $filter) |
+        Where-Object {
+            $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
+            ($_.Current.ClassName -split '\s+') -contains 'ProseMirror'
+        })
+    if ($editors.Count -eq 1)
+    {
+        return $editors[0]
+    }
+}
+
 # 只操作当前前台的 Codex 会话，避免把录音送到其他窗口或覆盖已有草稿。
 function Get-DictationWindow([string] $title)
 {
@@ -61,9 +85,7 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
 {
     $window = $null
     $desktopExe = Join-Path $root 'ChatGPT.exe'
-    $editor = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::ClassNameProperty, 'ProseMirror')
-    $inputs = @()
+    $editor = $null
     $start = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $cancel = $null
@@ -77,28 +99,30 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
     do
     {
         $window = Get-DictationWindow $title
-        $inputs = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $editor) |
-            Where-Object { !$_.Current.IsOffscreen })
         $start = Find-DictationButton $window 'Start'
         if (Find-DictationButton $window 'Cancel')
         {
             throw '桌面正在听写。请先结束当前听写，再从开发板发送。'
         }
-        if ($start -and $inputs.Count -eq 1)
+        if ($start)
         {
-            break
+            $editor = Find-DictationEditor $start
+            if ($editor)
+            {
+                break
+            }
         }
         Start-Sleep -Milliseconds 150
     } while ($clock.ElapsedMilliseconds -lt 2500)
-    if ($inputs.Count -ne 1)
-    {
-        throw '无法唯一识别 Codex 输入框。请关闭其他编辑面板，重新打开目标会话。'
-    }
     if (!$start)
     {
         throw '未找到可用的“听写”按钮。请清空输入框，等待回答结束后再发送。'
     }
-    $draft = $inputs[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    if (!$editor)
+    {
+        throw '无法识别听写按钮旁的输入框。请重新打开目标会话。'
+    }
+    $draft = $editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
     if (![string]::IsNullOrWhiteSpace($draft))
     {
         throw '请先处理输入框中的草稿。'
