@@ -1,6 +1,6 @@
 # Codex Air Remote 设备面板
 
-适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。语音通过已登录的 Codex 实时会话发送。
+适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。语音通过 Codex 实时会话发送。当前 Windows 桌面端的实时语音接口需要 OpenAI API 密钥授权。仅登录 ChatGPT 时，可能无法启动该接口。发生此错误后，托盘面板和“检查 Air Remote 连接状态”会显示具体原因。
 
 ## 使用
 

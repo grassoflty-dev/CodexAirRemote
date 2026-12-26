@@ -22,6 +22,8 @@ $titleImages = @{}
 $voiceThread = $null
 $voiceAccepted = $false
 $voiceError = $false
+$voiceReady = $false
+$authRequired = $null
 $pendingRead = $null
 $stopSignal = $null
 $connected = $null
@@ -80,9 +82,17 @@ function Read-CodexMessage([int] $timeout)
     $response = $message | ConvertFrom-Json
     if ($voiceThread -and $response.params.threadId -eq $voiceThread)
     {
+        if ($response.method -eq 'thread/realtime/started')
+        {
+            $script:voiceReady = $true
+        }
         if ($response.method -eq 'thread/realtime/error')
         {
             $script:voiceError = $true
+            if ($authRequired -and $response.params.message -match 'requires API key auth')
+            {
+                $null = $authRequired.Set()
+            }
         }
         if ($response.method -eq 'turn/started' -or
             ($response.method -eq 'thread/realtime/transcript/done' -and $response.params.role -eq 'user'))
@@ -338,6 +348,11 @@ function Send-Question($item)
     $script:voiceThread = $item.id
     $script:voiceAccepted = $false
     $script:voiceError = $false
+    $script:voiceReady = $false
+    if ($authRequired)
+    {
+        $null = $authRequired.Reset()
+    }
     try
     {
         $null = Invoke-Rpc 'thread/realtime/start' @{
@@ -345,6 +360,15 @@ function Send-Question($item)
             voiceSessionId = [guid]::NewGuid().ToString(); flushTranscriptTailOnSessionEnd = $true
         }
         $started = $true
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        while (!$voiceReady -and !$voiceError -and $deadline.ElapsedMilliseconds -lt 10000)
+        {
+            $null = Read-CodexMessage 250
+        }
+        if (!$voiceReady -or $voiceError)
+        {
+            throw 'Codex realtime session was not ready'
+        }
         for ($offset = 0; $offset -lt $pcm.Length; $offset += 9600)
         {
             if ($voiceError)
@@ -689,6 +713,7 @@ try
         }
         $stopSignal = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteStop')
         $connected = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteConnected')
+        $authRequired = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteVoiceAuthRequired')
     }
     Add-Type -Path (Join-Path $PSScriptRoot "AirRemoteAudio.cs")
     Start-Server
@@ -713,7 +738,7 @@ try
         {
             throw 'Codex realtime unavailable'
         }
-        Write-Host 'Codex realtime API available'
+        Write-Host 'Codex voice catalog available. Realtime authentication has not been tested.'
         Write-Host "Codex threads: $($threads.Count), bitmap: $($page.data.Length) bytes"
         return
     }
@@ -743,6 +768,10 @@ finally
     if ($connected)
     {
         $connected.Dispose()
+    }
+    if ($authRequired)
+    {
+        $authRequired.Dispose()
     }
     if ($stopSignal)
     {

@@ -217,6 +217,10 @@ function Invoke-Tool($params)
     elseif ($params.name -ne 'open_panel')
     {
         $summary = "USB $($status.usb) · 蓝牙桥接 $($status.bridge) · 内置固件 $($status.firmware)"
+        if ($status.voice)
+        {
+            $summary += " · $($status.voice)"
+        }
     }
 
     return @{
@@ -236,7 +240,7 @@ function Invoke-Request($request)
             return @{
                 protocolVersion = $request.params.protocolVersion
                 capabilities = @{tools = @{}; resources = @{}}
-                serverInfo = @{name = 'codex-airremote'; version = '1.3.0'}
+                serverInfo = @{name = 'codex-airremote'; version = '1.3.1'}
             }
         }
         'ping' { return @{} }

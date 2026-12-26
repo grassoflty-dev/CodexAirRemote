@@ -30,6 +30,31 @@ function Get-BridgeState
     }
 }
 
+function Get-VoiceStatus
+{
+    $event = $null
+
+    try
+    {
+        $event = [Threading.EventWaitHandle]::OpenExisting('Local\AirRemoteVoiceAuthRequired')
+        if ($event.WaitOne(0))
+        {
+            return '语音发送失败，Codex 实时语音需要 OpenAI API 密钥。'
+        }
+    }
+    catch [Threading.WaitHandleCannotBeOpenedException]
+    {
+        return
+    }
+    finally
+    {
+        if ($event)
+        {
+            $event.Dispose()
+        }
+    }
+}
+
 function Start-Bridge
 {
     if ((Get-BridgeState) -eq 'stopped')
@@ -88,6 +113,7 @@ function Get-Status
     return @{
         usb = Get-UsbPort
         bridge = Get-BridgeState
+        voice = Get-VoiceStatus
         firmware = $manifest.firmware
         tz = [int][DateTimeOffset]::Now.Offset.TotalMinutes
     }

@@ -130,6 +130,11 @@ function Update-Panel($status)
         $script:lastStatus = $status.message
     }
     $feedback.Text = $lastStatus
+    if ($status.voice -and !$status.message)
+    {
+        $feedback.Text = $status.voice
+        $feedback.ForeColor = [Drawing.Color]::Firebrick
+    }
 }
 
 function Complete-Action
