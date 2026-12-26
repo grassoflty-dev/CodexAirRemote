@@ -9,6 +9,39 @@ public static class AirRemoteWindow
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(Point point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam,
+                                                    IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+    public static bool ScrollWheel(IntPtr owner, int x, int y, int delta)
+    {
+        const uint WM_MOUSEWHEEL = 0x020a;
+        const uint SMTO_ABORTIFHUNG = 2;
+        Point point = new Point { X = x, Y = y };
+        IntPtr window = WindowFromPoint(point);
+        IntPtr result;
+        int position = (y << 16) | (x & 0xffff);
+
+        if (window == IntPtr.Zero || GetAncestor(window, 2) != owner ||
+            GetAncestor(GetForegroundWindow(), 2) != owner)
+        {
+            return false;
+        }
+
+        return SendMessageTimeout(window, WM_MOUSEWHEEL, new IntPtr(delta << 16),
+                                  new IntPtr(position), SMTO_ABORTIFHUNG, 250, out result) != IntPtr.Zero;
+    }
 }
 "@
 
@@ -126,6 +159,11 @@ function Move-Conversation([string] $title, [int] $direction)
     $scroll = $null
     $state = $null
     $position = 0
+    $bounds = $null
+    $owner = $null
+    $x = 0
+    $y = 0
+    $after = $null
 
     if (!$view)
     {
@@ -139,6 +177,42 @@ function Move-Conversation([string] $title, [int] $direction)
     if (!$state.VerticallyScrollable -or $state.VerticalViewSize -ge 100)
     {
         return
+    }
+    if (($direction -lt 0 -and $state.VerticalScrollPercent -le 0) -or
+        ($direction -gt 0 -and $state.VerticalScrollPercent -ge 100))
+    {
+        return
+    }
+    $bounds = $view.Current.BoundingRectangle
+    $owner = (Get-Process -Id $view.Current.ProcessId).MainWindowHandle
+    $x = [int]($bounds.Left + $bounds.Width * 0.5)
+    $y = [int]($bounds.Top + $bounds.Height * 0.4)
+    if ([AirRemoteWindow]::ScrollWheel($owner, $x, $y, -$direction * 600))
+    {
+        # 等待桌面滚轮动画结束，防止正文重排时退回原来的位置。
+        Start-Sleep -Milliseconds 550
+        $after = $scroll.Current
+        if (($after.VerticalScrollPercent - $state.VerticalScrollPercent) * $direction -gt 0)
+        {
+            return
+        }
+        $view = Get-ConversationView $title
+        if (!$view -or !$view.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll))
+        {
+            return
+        }
+        $state = $scroll.Current
+        if (!$state.VerticallyScrollable -or $state.VerticalViewSize -ge 100)
+        {
+            return
+        }
+        $bounds = $view.Current.BoundingRectangle
+        $x = [int]($bounds.Left + $bounds.Width * 0.5)
+        $y = [int]($bounds.Top + $bounds.Height * 0.4)
+        if ([AirRemoteWindow]::ScrollWheel($owner, $x, $y, -$direction * 600))
+        {
+            return
+        }
     }
     $position = $state.VerticalScrollPercent +
         $direction * 75 * $state.VerticalViewSize / (100 - $state.VerticalViewSize)
