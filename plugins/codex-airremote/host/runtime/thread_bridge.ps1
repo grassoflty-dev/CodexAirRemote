@@ -284,6 +284,7 @@ function Receive-Audio($buffer)
     $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod("FromBuffer").Invoke($null, @($buffer))
     try
     {
+        $reader.ByteOrder = 'LittleEndian'
         if ($reader.UnconsumedBufferLength -ne 168)
         {
             return $false
@@ -485,6 +486,7 @@ function Write-Reply($characteristic, [uint32] $id, $reply)
         $writer = [Windows.Storage.Streams.DataWriter,Windows.Storage.Streams,ContentType=WindowsRuntime]::new()
         try
         {
+            $writer.ByteOrder = 'LittleEndian'
             $writer.WriteUInt32($id)
             $writer.WriteUInt16($offset)
             $count = 0
@@ -575,6 +577,7 @@ function Connect-Board
             $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod("FromBuffer").Invoke($null, @($result.Value))
             try
             {
+                $reader.ByteOrder = 'LittleEndian'
                 if ($reader.UnconsumedBufferLength -ne 8)
                 {
                     throw 'Invalid BLE request length'
