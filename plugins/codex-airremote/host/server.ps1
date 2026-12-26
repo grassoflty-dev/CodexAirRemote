@@ -240,7 +240,7 @@ function Invoke-Request($request)
             return @{
                 protocolVersion = $request.params.protocolVersion
                 capabilities = @{tools = @{}; resources = @{}}
-                serverInfo = @{name = 'codex-airremote'; version = '1.5.2'}
+                serverInfo = @{name = 'codex-airremote'; version = '1.5.3'}
             }
         }
         'ping' { return @{} }

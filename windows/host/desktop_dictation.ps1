@@ -39,8 +39,14 @@ public static class AirRemoteWindow
             return false;
         }
 
-        return SendMessageTimeout(window, WM_MOUSEWHEEL, new IntPtr(delta << 16),
-                                  new IntPtr(position), SMTO_ABORTIFHUNG, 250, out result) != IntPtr.Zero;
+        // 超时也可能已经送达，不能再用另一种方式重复滚动。
+        if (SendMessageTimeout(window, WM_MOUSEWHEEL, new IntPtr(delta << 16),
+                               new IntPtr(position), SMTO_ABORTIFHUNG, 250, out result) == IntPtr.Zero)
+        {
+            throw new TimeoutException("未能确认桌面滚动结果。");
+        }
+
+        return true;
     }
 }
 "@
@@ -153,9 +159,12 @@ function Get-ConversationView([string] $title)
     }
 }
 
+$script:scrollClock = [Diagnostics.Stopwatch]::new()
+
 function Move-Conversation([string] $title, [int] $direction)
 {
-    $view = Get-ConversationView $title
+    $remaining = 200 - $script:scrollClock.ElapsedMilliseconds
+    $view = $null
     $scroll = $null
     $state = $null
     $position = 0
@@ -163,8 +172,12 @@ function Move-Conversation([string] $title, [int] $direction)
     $owner = $null
     $x = 0
     $y = 0
-    $after = $null
 
+    if ($script:scrollClock.IsRunning -and $remaining -gt 0)
+    {
+        Start-Sleep -Milliseconds $remaining
+    }
+    $view = Get-ConversationView $title
     if (!$view)
     {
         throw '当前会话没有可用的正文区域。'
@@ -187,32 +200,10 @@ function Move-Conversation([string] $title, [int] $direction)
     $owner = (Get-Process -Id $view.Current.ProcessId).MainWindowHandle
     $x = [int]($bounds.Left + $bounds.Width * 0.5)
     $y = [int]($bounds.Top + $bounds.Height * 0.4)
+    $script:scrollClock.Restart()
     if ([AirRemoteWindow]::ScrollWheel($owner, $x, $y, -$direction * 600))
     {
-        # 等待桌面滚轮动画结束，防止正文重排时退回原来的位置。
-        Start-Sleep -Milliseconds 550
-        $after = $scroll.Current
-        if (($after.VerticalScrollPercent - $state.VerticalScrollPercent) * $direction -gt 0)
-        {
-            return
-        }
-        $view = Get-ConversationView $title
-        if (!$view -or !$view.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll))
-        {
-            return
-        }
-        $state = $scroll.Current
-        if (!$state.VerticallyScrollable -or $state.VerticalViewSize -ge 100)
-        {
-            return
-        }
-        $bounds = $view.Current.BoundingRectangle
-        $x = [int]($bounds.Left + $bounds.Width * 0.5)
-        $y = [int]($bounds.Top + $bounds.Height * 0.4)
-        if ([AirRemoteWindow]::ScrollWheel($owner, $x, $y, -$direction * 600))
-        {
-            return
-        }
+        return
     }
     $position = $state.VerticalScrollPercent +
         $direction * 75 * $state.VerticalViewSize / (100 - $state.VerticalViewSize)
