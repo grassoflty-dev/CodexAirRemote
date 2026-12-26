@@ -142,12 +142,51 @@ function Start-Server
     $server.StandardInput.BaseStream.Flush()
 }
 
+function Get-LastAnswerTime([string] $threadId)
+{
+    $params = @{threadId = $threadId; limit = 1; sortDirection = 'desc'; itemsView = 'summary'}
+    $page = $null
+    $answer = $null
+
+    do
+    {
+        $page = Invoke-Rpc 'thread/turns/list' $params
+        foreach ($turn in $page.data)
+        {
+            # 进行中的提问和进度消息不能替代上一条正式回答。
+            $answer = $turn.items | Where-Object {
+                $_.type -eq 'agentMessage' -and
+                ($_.phase -eq 'final_answer' -or (!$_.phase -and $turn.status -eq 'completed'))
+            } | Select-Object -Last 1
+            if ($answer.completedAtMs)
+            {
+                return [long]$answer.completedAtMs
+            }
+            if ($answer -and $turn.completedAt)
+            {
+                return [long]$turn.completedAt * 1000
+            }
+        }
+        $params.cursor = $page.nextCursor
+        $params.limit = 10
+    } while ($page.nextCursor)
+
+    return 0L
+}
+
 function Get-Threads
 {
     $cursor = $null
+    $items = [Collections.Generic.List[object]]::new()
+    $order = @(
+        @{Expression = 'answerTime'; Descending = $true}
+        @{Expression = 'createdAt'; Descending = $true}
+        @{Expression = 'id'; Descending = $false}
+    )
+
     do
     {
-        $params = @{limit = 100; archived = $false; sortKey = 'updated_at'; sortDirection = 'desc'}
+        $params = @{limit = 100; archived = $false; sortKey = 'created_at'; sortDirection = 'desc'}
         if ($cursor)
         {
             $params.cursor = $cursor
@@ -157,11 +196,14 @@ function Get-Threads
         {
             if (!$item.ephemeral -and !$item.parentThreadId -and !$item.agentRole)
             {
-                $item
+                $item | Add-Member -NotePropertyName answerTime -NotePropertyValue (Get-LastAnswerTime $item.id)
+                $items.Add($item)
             }
         }
         $cursor = $result.nextCursor
     } while ($cursor)
+
+    return $items | Sort-Object -Property $order
 }
 
 function Get-LatestTurn([string] $threadId)

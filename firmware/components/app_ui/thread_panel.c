@@ -18,6 +18,7 @@ enum
     SCROLL_OFFSET = 84,
     VOICE_TOP = 300,
     VOICE_HEIGHT = 100,
+    OPEN_HOLD_MS = 350,
     SWIPE = 54
 };
 
@@ -36,6 +37,7 @@ static uint32_t refreshed;
 static uint8_t pending;
 static uint32_t started;
 static lv_point_t start;
+static uint32_t pressed_at;
 static bool tracking;
 static bool closing;
 static bool open_after_page;
@@ -225,6 +227,7 @@ static void touch(lv_event_t *event)
     if (code == LV_EVENT_PRESSED)
     {
         lv_indev_get_point(lv_indev_active(), &start);
+        pressed_at = lv_tick_get();
         tracking = true;
     }
     else if (code == LV_EVENT_PRESS_LOST)
@@ -239,7 +242,7 @@ static void touch(lv_event_t *event)
         dy = end.y - start.y;
         if (pending == THREAD_PAGE)
         {
-            if (abs(dx) < 20 && abs(dy) < 20 &&
+            if (lv_tick_elaps(pressed_at) >= OPEN_HOLD_MS && abs(dx) < 20 && abs(dy) < 20 &&
                 start.y >= ROW_TOP + ROW_HEIGHT && start.y < ROW_TOP + 2 * ROW_HEIGHT)
             {
                 open_after_page = true;
@@ -298,7 +301,10 @@ static void touch(lv_event_t *event)
 
                 if (row == 1)
                 {
-                    request(THREAD_OPEN);
+                    if (lv_tick_elaps(pressed_at) >= OPEN_HOLD_MS)
+                    {
+                        request(THREAD_OPEN);
+                    }
                 }
                 else
                 {
