@@ -30,7 +30,7 @@ Wi-Fi 密码只在本机窗口填写。开发板保存配网信息后，当前 C
 在仓库根目录使用 ESP-IDF 5.5.5 构建，并运行以下命令。发布时保留完整插件目录及 `host/runtime`，并附上仓库的 `.agents/plugins/marketplace.json`。运行时目录由打包脚本生成并随 Git 仓库分发。安装时无需执行构建或打包脚本。
 
 ```powershell
-idf.py -C firmware build
+idf.py -C firmware -DPROJECT_VER=1.3.0 build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremote\pack.ps1
 ```
 
@@ -38,6 +38,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremot
 
 ## 内置文件
 
-- 固件源版本为 `168fd22`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
+- 固件版本为 `1.3.0`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
 - `host/runtime/manifest.json` 记录每个运行文件的 SHA-256。Git 保留原始字节，确保跨电脑校验一致。
 - 烧录工具采用乐鑫发布的 [Windows x64 esptool 5.4.0](https://github.com/espressif/esptool/releases/tag/v5.4.0)，[源码](https://github.com/espressif/esptool/tree/v5.4.0)和[许可证](host/runtime/LICENSE)可查阅。

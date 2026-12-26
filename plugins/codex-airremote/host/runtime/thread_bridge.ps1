@@ -18,6 +18,7 @@ $target = $null
 $recording = $null
 $lastRequest = $null
 $lastPage = $null
+$titleImages = @{}
 $voiceThread = $null
 $voiceAccepted = $false
 $voiceError = $false
@@ -177,17 +178,12 @@ function Get-State($item)
     }
 }
 
-function Get-TitleImage($item, [bool] $center)
+function Get-TitleImage($item)
 {
     $bitmap = [Drawing.Bitmap]::new(400, 48)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     $format = [Drawing.StringFormat]::new()
-    $size = 18
-    if ($center)
-    {
-        $size = 24
-    }
-    $font = [Drawing.Font]::new('Microsoft YaHei UI', $size, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
+    $font = [Drawing.Font]::new('Microsoft YaHei UI', 21, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
     $small = [Drawing.Font]::new('Microsoft YaHei UI', 15, [Drawing.FontStyle]::Regular, [Drawing.GraphicsUnit]::Pixel)
     try
     {
@@ -255,8 +251,11 @@ function Get-Page([int] $index)
         $position = $index + $row - 1
         if ($position -ge 0 -and $position -lt $threads.Count)
         {
-            $image = Get-TitleImage $threads[$position] ($row -eq 1)
-            [Array]::Copy($image, 0, $bytes, $row * 2400, 2400)
+            if (!$titleImages.ContainsKey($position))
+            {
+                $titleImages[$position] = Get-TitleImage $threads[$position]
+            }
+            [Array]::Copy($titleImages[$position], 0, $bytes, $row * 2400, 2400)
             if ($row -eq 0)
             {
                 $flags += 1
@@ -387,7 +386,7 @@ function Send-Question($item)
     }
 }
 
-function Invoke-Control([int] $command, [int] $index, [uint32] $id)
+function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direction)
 {
     if ($command -in 1, 6)
     {
@@ -404,6 +403,10 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id)
         {
             return @{flags = 8; data = [byte[]]::new(0)}
         }
+        if ($command -ne 2)
+        {
+            $titleImages.Clear()
+        }
         $page = Get-Page $index
         if ($command -eq 7 -and $lastPage -and $page.data.Length -and
             [System.Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($page.data, $lastPage.data))
@@ -411,6 +414,14 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id)
             return @{flags = 32; data = [byte[]]::new(0)}
         }
         $script:lastPage = $page
+        if ($command -eq 2 -and $direction -in 1, 2 -and $page.data.Length)
+        {
+            $offset = if ($direction -eq 1) { 0 } else { 4800 }
+            $row = [byte[]]::new(2400)
+
+            [Array]::Copy($page.data, $offset, $row, 0, $row.Length)
+            return @{flags = $page.flags; data = $row}
+        }
         return $page
     }
     $reply = @{flags = 0; data = [byte[]]::new(0)}
@@ -429,7 +440,7 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id)
     {
         $script:target = $null
         $threadId = [guid]::Parse($item.id)
-        Start-Process -FilePath (Join-Path $root 'Codex.exe') -ArgumentList "codex://threads/$threadId"
+        Start-Process -FilePath "codex://threads/$threadId"
         $script:target = $item.id
         return $reply
     }
@@ -471,6 +482,10 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id)
 function Write-Reply($characteristic, [uint32] $id, $reply)
 {
     $length = $reply.data.Length
+    if ($length -notin 0, 2400, 7200)
+    {
+        throw 'Invalid BLE title payload length'
+    }
     $option = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattWriteOption,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]::WriteWithResponse
     $bufferType = [Windows.Storage.Streams.IBuffer,Windows.Storage.Streams,ContentType=WindowsRuntime]
     $method = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristic].GetMethod('WriteValueAsync', [type[]]@($bufferType, $option.GetType()))
@@ -489,12 +504,7 @@ function Write-Reply($characteristic, [uint32] $id, $reply)
             $writer.ByteOrder = 'LittleEndian'
             $writer.WriteUInt32($id)
             $writer.WriteUInt16($offset)
-            $count = 0
-            if ($length)
-            {
-                $count = 3
-            }
-            $writer.WriteByte($count)
+            $writer.WriteByte([byte]($length / 2400))
             $writer.WriteByte($reply.flags)
             if ($size)
             {
@@ -585,6 +595,7 @@ function Connect-Board
                 $id = $reader.ReadUInt32()
                 $index = $reader.ReadUInt16()
                 $command = $reader.ReadByte()
+                $direction = $reader.ReadByte()
             }
             finally
             {
@@ -600,7 +611,7 @@ function Connect-Board
                 $script:lastRequest = $id
                 try
                 {
-                    $reply = Invoke-Control $command $index $id
+                    $reply = Invoke-Control $command $index $id $direction
                 }
                 catch
                 {
@@ -613,12 +624,13 @@ function Connect-Board
             {
                 $event = $null
                 $audio = $false
-                if ($subscription.queue.TryTake([ref]$event, 5000))
+                $wait = if ($recording) { 5000 } else { 1000 }
+                if ($subscription.queue.TryTake([ref]$event, $wait))
                 {
                     $buffer = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattValueChangedEventArgs].GetProperty('CharacteristicValue').GetValue($event)
                     $audio = Receive-Audio $buffer
                 }
-                elseif ($recording)
+                elseif ($recording -and !$recording.ended)
                 {
                     Clear-Recording
                 }

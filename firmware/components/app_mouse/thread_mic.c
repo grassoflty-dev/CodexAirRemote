@@ -24,6 +24,7 @@ static atomic_bool running;
 static atomic_bool stop;
 static atomic_bool sending;
 static atomic_bool failed;
+static atomic_uchar level;
 static uint32_t recording_id;
 
 _Static_assert(sizeof(mic_packet_t) == 168, "mic packet layout");
@@ -94,6 +95,8 @@ static void capture(void *arg)
 
     while (ok && !atomic_load(&stop) && packet.sequence < MAX_FRAMES)
     {
+        unsigned int peak = 0;
+
         if (esp_codec_dev_read(mic, stereo, sizeof(stereo)) != ESP_CODEC_DEV_OK)
         {
             ok = false;
@@ -105,9 +108,20 @@ static void capture(void *arg)
             int right = (stereo[2 * i + 2] + stereo[2 * i + 3]) / 2;
             uint8_t high = encode(left, &predictor, &index);
             uint8_t low = encode(right, &predictor, &index);
+            unsigned int amplitude = left < 0 ? -left : left;
+            unsigned int other = right < 0 ? -right : right;
 
+            if (other > amplitude)
+            {
+                amplitude = other;
+            }
+            if (amplitude > peak)
+            {
+                peak = amplitude;
+            }
             packet.packed[i / 2] = (high << 4) | low;
         }
+        atomic_store(&level, peak > 8192 ? 100 : peak * 100 / 8192);
         ok = thread_link_audio(&packet, sizeof(packet));
         packet.sequence++;
     }
@@ -129,6 +143,7 @@ bool thread_mic_start(uint32_t id)
         return false;
     }
     recording_id = id;
+    atomic_store(&level, 0);
     atomic_store(&failed, false);
     atomic_store(&sending, false);
     atomic_store(&stop, false);
@@ -149,6 +164,11 @@ void thread_mic_stop(bool send)
 {
     atomic_store(&sending, send);
     atomic_store(&stop, true);
+}
+
+uint8_t thread_mic_level(void)
+{
+    return atomic_load(&level);
 }
 
 bool thread_mic_running(void)

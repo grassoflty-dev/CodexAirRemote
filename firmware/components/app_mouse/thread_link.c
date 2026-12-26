@@ -151,6 +151,13 @@ bool thread_link_take(thread_page_t *page)
         {
             page->flags = (page->flags & (THREAD_PREV | THREAD_NEXT)) | incoming.flags;
         }
+        else if (incoming.count == 1)
+        {
+            uint16_t offset = request.row == THREAD_STEP_PREV ? 0 : 4 * THREAD_HALF_BYTES;
+
+            memcpy(page->bitmap + offset, incoming.bitmap, 2 * THREAD_HALF_BYTES);
+            page->flags = incoming.flags;
+        }
         else
         {
             memcpy(page, &incoming, sizeof(*page));
@@ -171,6 +178,7 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     uint16_t size;
     uint8_t count;
     uint8_t flags;
+    bool single_row;
 
     if (length < 8)
     {
@@ -185,10 +193,13 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     {
         return ESP_GATT_OK;
     }
+    single_row = request.command == THREAD_PAGE &&
+                 (request.row == THREAD_STEP_PREV || request.row == THREAD_STEP_NEXT);
     if (offset != received || count > THREAD_ROWS || (flags & ~127) ||
         (flags == THREAD_UNCONFIRMED && request.command != THREAD_SEND) ||
         (flags == THREAD_UNCHANGED && request.command != THREAD_STATUS) ||
-        (count && (count != THREAD_ROWS || (flags & ~(THREAD_PREV | THREAD_NEXT)))) ||
+        (count && (count != THREAD_ROWS && !(count == 1 && single_row))) ||
+        (count && (flags & ~(THREAD_PREV | THREAD_NEXT))) ||
         (request.command >= THREAD_OPEN && request.command != THREAD_STATUS && count) ||
         offset + size > count * 2 * THREAD_HALF_BYTES || (!size && count))
     {

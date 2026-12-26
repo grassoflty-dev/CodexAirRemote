@@ -19,6 +19,8 @@
 #include "standby_glyphs.h"
 #include "thread_panel.h"
 
+LV_FONT_DECLARE(ui_font_settings_zh_24);
+
 /* Standby clock face: 160 px Montserrat with only 0123456789: (generated with
  * lv_font_conv, see fonts/ui_font_standby_160.c). LVGL's built-in faces stop at
  * 48 px; the bitmap lives in rodata, so it costs flash, not LVGL heap. */
@@ -152,7 +154,7 @@ static void set_mouse_page(bool open)
     lv_obj_set_hidden(b_button, !open);
     lv_obj_set_size(gyro_button, open ? 396 : 190, open ? 112 : 172);
     lv_obj_align(gyro_button, LV_ALIGN_TOP_LEFT, open ? 42 : 266, open ? 150 : 168);
-    lv_label_set_text(gyro_caption, open ? "Start Gyro" : "Mouse");
+    lv_label_set_text(gyro_caption, open ? "开启陀螺仪" : "无线鼠标");
     note_activity();
 }
 
@@ -175,7 +177,7 @@ static void mouse_clicked(lv_event_t *event)
     }
     else
     {
-        set_message("Mouse hardware unavailable");
+        set_message("鼠标硬件不可用");
     }
 }
 
@@ -212,11 +214,11 @@ static void threads_clicked(lv_event_t *event)
     }
     if (!ble_mouse_connected())
     {
-        set_message("Connect Bluetooth");
+        set_message("请连接蓝牙");
     }
     else if (!thread_panel_show(main_screen))
     {
-        set_message("Low memory, retry");
+        set_message("内存不足，请稍后重试");
     }
 }
 
@@ -760,12 +762,12 @@ static void render(lv_timer_t *timer)
         mouse_stop();
         mouse_active = false;
         hint_mode = HINT_FAILED;
-        show_hint("Calibration failed, try again", 1500);
+        show_hint("校准失败，请重试", 1500);
     }
     if (mouse_active && !mouse_calibrated()) {
         if (hint_mode != HINT_CALIBRATING) {
             hint_mode = HINT_CALIBRATING;
-            show_hint("Hold the board still...", 0);
+            show_hint("校准中，请保持静止", 0);
         }
     } else if (hint_mode == HINT_CALIBRATING) {
         hide_hint(); /* calibrated, or the user left the mode */
@@ -781,7 +783,7 @@ static void render(lv_timer_t *timer)
 
     if (mouse_active)
     {
-        status = linked ? "Mouse active  /  A left, B right" : "Pair Codex Air Remote in Windows";
+        status = linked ? "鼠标已开启" : "请在电脑上配对蓝牙";
     }
     update_label(status_label, status);
     lv_obj_set_state(gyro_button, LV_STATE_CHECKED, mouse_active);
@@ -789,7 +791,7 @@ static void render(lv_timer_t *timer)
     lv_obj_set_state(threads_button, LV_STATE_DISABLED, !ble_ready);
     if (mouse_page)
     {
-        update_label(gyro_caption, mouse_active ? "Stop Gyro" : "Start Gyro");
+        update_label(gyro_caption, mouse_active ? "关闭陀螺仪" : "开启陀螺仪");
     }
     lv_obj_set_state(a_button, LV_STATE_DISABLED, !mouse_controls);
     lv_obj_set_state(b_button, LV_STATE_DISABLED, !mouse_controls);
@@ -813,7 +815,7 @@ static lv_obj_t *button_caption(lv_obj_t *button, const char *text)
 {
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(label, button == threads_button ? &lv_font_montserrat_20 : &ui_font_settings_zh_24, 0);
     lv_obj_set_style_text_color(label, lv_color_white(), 0);
     lv_obj_align(label, LV_ALIGN_BOTTOM_MID, 0, -12);
     return label;
@@ -979,11 +981,11 @@ bool app_ui_init(lv_display_t *display)
     mode_icon(threads_button, true);
     mode_icon(gyro_button, false);
     button_caption(threads_button, "Codex");
-    gyro_caption = button_caption(gyro_button, "Mouse");
+    gyro_caption = button_caption(gyro_button, "无线鼠标");
     letter_icon(a_button, "A");
     letter_icon(b_button, "B");
-    button_caption(a_button, "Left click");
-    button_caption(b_button, "Right click");
+    button_caption(a_button, "左键");
+    button_caption(b_button, "右键");
     mouse_back = lv_label_create(screen);
     lv_label_set_text_static(mouse_back, LV_SYMBOL_LEFT);
     lv_obj_set_style_text_font(mouse_back, &lv_font_montserrat_28, 0);
@@ -1001,6 +1003,7 @@ bool app_ui_init(lv_display_t *display)
     lv_obj_add_event_cb(b_button, action_touch, LV_EVENT_ALL, NULL);
     status_label = lv_label_create(screen);
     lv_obj_set_width(status_label, 420);
+    lv_obj_set_style_text_font(status_label, &ui_font_settings_zh_24, 0);
     lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(status_label, LV_LABEL_LONG_WRAP);
     lv_obj_align(status_label, LV_ALIGN_TOP_MID, 0, 416);
@@ -1023,7 +1026,7 @@ bool app_ui_init(lv_display_t *display)
     lv_obj_set_width(hint_label, 260);
     lv_label_set_long_mode(hint_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(hint_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(hint_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_font(hint_label, &ui_font_settings_zh_24, 0);
     lv_obj_set_style_text_color(hint_label, lv_color_white(), 0);
     lv_obj_center(hint_label);
     lv_obj_set_hidden(hint_panel, true);
