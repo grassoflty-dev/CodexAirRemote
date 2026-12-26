@@ -1,6 +1,6 @@
 # Codex Air Remote 设备面板
 
-适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.4.4 使用桌面听写，无需 API 密钥。已安装 1.3.0 固件的开发板可直接配合新版插件使用。
+适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.0 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.0 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
 
 ## 使用
 
@@ -9,6 +9,10 @@
 3. 托盘自动启动桥接，关闭窗口会收起面板。通过面板可以启停桥接，右键托盘图标选择“退出 Air Remote”可关闭托盘和桥接。退出桌面版时托盘也会结束。
 4. 使用蓝牙设置完成首次配对。连接 USB 后可扫描设备、校时和备份。固件更新需要再次确认，目标限于兼容布局的 C6 设备。
 5. NVS 备份保存在本机 `%LOCALAPPDATA%\CodexAirRemote`，其中含设备配置及凭据。
+
+## 会话阅读
+
+进入列表或点击右上角刷新时，按会话最近更新时间倒序排列。浏览期间固定列表顺序，每 5 秒更新可见会话状态。点击中间标题后，桌面端打开对应会话并定位到最新回答开头。详情页的 ↑ ↓ 每次滚动约四分之三屏，录音时隐藏。若切换了桌面会话，请在板上重新打开目标会话。
 
 ## 开发板麦克风
 
@@ -37,7 +41,7 @@ Wi-Fi 密码只在本机窗口填写。开发板保存配网信息后，当前 C
 在仓库根目录使用 ESP-IDF 5.5.5 构建，并运行以下命令。发布时保留完整插件目录及 `host/runtime`，并附上仓库的 `.agents/plugins/marketplace.json`。运行时目录由打包脚本生成并随 Git 仓库分发。安装时无需执行构建或打包脚本。
 
 ```powershell
-idf.py -C firmware -DPROJECT_VER=1.3.0 build
+idf.py -C firmware "-DPROJECT_VER=1.4.0" build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremote\pack.ps1
 ```
 
@@ -45,6 +49,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremot
 
 ## 内置文件
 
-- 固件版本为 `1.3.0`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
+- 固件版本为 `1.4.0`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
 - `host/runtime/manifest.json` 记录每个运行文件的 SHA-256。Git 保留原始字节，确保跨电脑校验一致。
 - 烧录工具采用乐鑫发布的 [Windows x64 esptool 5.4.0](https://github.com/espressif/esptool/releases/tag/v5.4.0)，[源码](https://github.com/espressif/esptool/tree/v5.4.0)和[许可证](host/runtime/LICENSE)可查阅。

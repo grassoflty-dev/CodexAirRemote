@@ -12,6 +12,12 @@ enum
 {
     ROW_TOP = 85,
     ROW_HEIGHT = 112,
+    SCROLL_TOP = 190,
+    SCROLL_HEIGHT = 78,
+    SCROLL_WIDTH = 146,
+    SCROLL_OFFSET = 84,
+    VOICE_TOP = 300,
+    VOICE_HEIGHT = 100,
     SWIPE = 54
 };
 
@@ -25,6 +31,7 @@ static bool recording;
 static bool finishing;
 static bool return_after_cancel;
 static lv_obj_t *buttons[2];
+static lv_obj_t *scroll_buttons[2];
 static uint32_t refreshed;
 static uint8_t pending;
 static uint32_t started;
@@ -95,10 +102,12 @@ static void show_detail(bool enabled)
     detail = enabled;
     lv_obj_set_hidden(titles[0], detail || !(visible.flags & THREAD_PREV));
     lv_obj_set_hidden(titles[2], detail || !(visible.flags & THREAD_NEXT));
-    lv_obj_align(titles[1], LV_ALIGN_TOP_MID, 0, detail ? 105 : 197);
+    lv_obj_align(titles[1], LV_ALIGN_TOP_MID, 0, detail ? 85 : 197);
+    lv_obj_set_hidden(scroll_buttons[0], !detail || recording);
+    lv_obj_set_hidden(scroll_buttons[1], !detail || recording);
     lv_obj_set_hidden(buttons[0], !detail);
     lv_obj_set_hidden(buttons[1], !detail || !recording);
-    lv_obj_align(buttons[0], LV_ALIGN_TOP_MID, recording ? -108 : 0, 252);
+    lv_obj_align(buttons[0], LV_ALIGN_TOP_MID, recording ? -108 : 0, VOICE_TOP);
     lv_obj_set_hidden(meter, !recording);
     lv_label_set_text_static(buttons[0], recording ? "发送" : "语音输入");
     lv_label_set_text_static(header, detail ? "会话" : "会话列表");
@@ -136,6 +145,8 @@ static void request(uint8_t command)
     {
         show_detail(true);
         lv_obj_set_hidden(buttons[0], true);
+        lv_obj_set_hidden(scroll_buttons[0], true);
+        lv_obj_set_hidden(scroll_buttons[1], true);
         lv_label_set_text_static(header, "正在打开会话");
     }
     else if (command == THREAD_START)
@@ -260,7 +271,17 @@ static void touch(lv_event_t *event)
         }
         else if (visible.count && abs(dx) < 20 && abs(dy) < 20)
         {
-            if (detail && start.y >= 252 && start.y < 362 && start.x >= 35 && start.x < 445)
+            if (detail && !recording && start.y >= SCROLL_TOP && start.y < SCROLL_TOP + SCROLL_HEIGHT)
+            {
+                int offset = start.x - 240;
+
+                if (abs(abs(offset) - SCROLL_OFFSET) <= SCROLL_WIDTH / 2)
+                {
+                    request(offset < 0 ? THREAD_SCROLL_UP : THREAD_SCROLL_DOWN);
+                }
+            }
+            else if (detail && start.y >= VOICE_TOP && start.y < VOICE_TOP + VOICE_HEIGHT &&
+                     start.x >= 35 && start.x < 445)
             {
                 if (recording && start.x >= 251)
                 {
@@ -334,18 +355,27 @@ bool thread_panel_show(lv_obj_t *screen)
     }
     for (int i = 0; i < 2; i++)
     {
+        scroll_buttons[i] = label(i ? LV_SYMBOL_DOWN : LV_SYMBOL_UP, 0);
+        lv_obj_set_size(scroll_buttons[i], SCROLL_WIDTH, SCROLL_HEIGHT);
+        lv_obj_set_style_text_font(scroll_buttons[i], &lv_font_montserrat_28, 0);
+        lv_obj_set_style_text_align(scroll_buttons[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_pad_top(scroll_buttons[i], (SCROLL_HEIGHT - 28) / 2, 0);
+        lv_obj_set_style_bg_opa(scroll_buttons[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(scroll_buttons[i], lv_color_hex(0x21394d), 0);
+        lv_obj_align(scroll_buttons[i], LV_ALIGN_TOP_MID, i ? SCROLL_OFFSET : -SCROLL_OFFSET, SCROLL_TOP);
+        lv_obj_set_hidden(scroll_buttons[i], true);
         buttons[i] = label(i ? "取消" : "语音输入", 0);
-        lv_obj_set_size(buttons[i], 194, 110);
+        lv_obj_set_size(buttons[i], 194, VOICE_HEIGHT);
         lv_obj_set_style_text_align(buttons[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_pad_top(buttons[i], 42, 0);
+        lv_obj_set_style_pad_top(buttons[i], (VOICE_HEIGHT - 24) / 2, 0);
         lv_obj_set_style_bg_opa(buttons[i], LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(buttons[i], lv_color_hex(i ? 0x844351 : 0x266e84), 0);
-        lv_obj_align(buttons[i], LV_ALIGN_TOP_MID, i ? 108 : -108, 252);
+        lv_obj_align(buttons[i], LV_ALIGN_TOP_MID, i ? 108 : -108, VOICE_TOP);
         lv_obj_set_hidden(buttons[i], true);
     }
     meter = lv_bar_create(overlay);
     lv_obj_set_size(meter, 260, 10);
-    lv_obj_align(meter, LV_ALIGN_TOP_MID, 0, 212);
+    lv_obj_align(meter, LV_ALIGN_TOP_MID, 0, 238);
     lv_obj_set_style_bg_color(meter, lv_color_hex(0x283849), LV_PART_MAIN);
     lv_obj_set_style_bg_color(meter, lv_color_hex(0x45d6c4), LV_PART_INDICATOR);
     lv_obj_set_clickable(meter, false);
@@ -469,6 +499,10 @@ void thread_panel_tick(void)
     else if (command == THREAD_OPEN)
     {
         show_detail(true);
+    }
+    else if (command == THREAD_SCROLL_UP || command == THREAD_SCROLL_DOWN)
+    {
+        lv_label_set_text_static(header, "会话");
     }
     else if (command >= THREAD_START && command <= THREAD_CANCEL)
     {

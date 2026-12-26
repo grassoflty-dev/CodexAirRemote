@@ -61,17 +61,28 @@ function Find-DictationEditor($button)
     }
 }
 
-# 只操作当前前台的 Codex 会话，避免把录音送到其他窗口或覆盖已有草稿。
-function Get-DictationWindow([string] $title)
+# 阅读时允许定位到后台的 Codex 主窗口，听写仍要求会话在前台。
+function Get-ConversationDocument([string] $title, [switch] $Navigation)
 {
     $foreground = [AirRemoteWindow]::GetForegroundWindow()
     $handle = [AirRemoteWindow]::GetAncestor($foreground, 2)
     $window = $null
     $desktop = $null
+    $windows = @()
     $filter = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::AutomationIdProperty, 'RootWebArea')
     $documents = @()
 
+    if ($Navigation)
+    {
+        $windows = @(Get-Process -Name ChatGPT | Where-Object {
+            $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.Path -eq (Join-Path $root 'ChatGPT.exe')
+        })
+        if ($windows.Count -eq 1)
+        {
+            $handle = $windows[0].MainWindowHandle
+        }
+    }
     if ($handle -eq [IntPtr]::Zero)
     {
         throw '未找到前台窗口，请打开目标 Codex 会话。'
@@ -93,6 +104,102 @@ function Get-DictationWindow([string] $title)
     return $documents[0]
 }
 
+function Get-ConversationView([string] $title)
+{
+    $document = Get-ConversationDocument $title -Navigation
+    $group = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Group)
+    $views = @($document.FindAll([Windows.Automation.TreeScope]::Descendants, $group) |
+        Where-Object {
+            !$_.Current.IsOffscreen -and ($_.Current.ClassName -split '\s+') -contains 'thread-scroll-container'
+        })
+
+    if ($views.Count -eq 1)
+    {
+        return $views[0]
+    }
+}
+
+function Move-Conversation([string] $title, [int] $direction)
+{
+    $view = Get-ConversationView $title
+    $scroll = $null
+    $state = $null
+    $position = 0
+
+    if (!$view)
+    {
+        throw '当前会话没有可用的正文区域。'
+    }
+    if (!$view.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll))
+    {
+        return
+    }
+    $state = $scroll.Current
+    if (!$state.VerticallyScrollable -or $state.VerticalViewSize -ge 100)
+    {
+        return
+    }
+    $position = $state.VerticalScrollPercent +
+        $direction * 75 * $state.VerticalViewSize / (100 - $state.VerticalViewSize)
+    $scroll.SetScrollPercent(-1, [Math]::Max(0.0, [Math]::Min(100.0, $position)))
+}
+
+function Show-LatestAnswer([string] $title)
+{
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $labels = @('ChatGPT 说：', 'ChatGPT 說：', 'ChatGPT said:')
+    $names = foreach ($label in $labels)
+    {
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $label)
+    }
+    $filter = [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]$names)
+    $view = $null
+    $scroll = $null
+    $state = $null
+    $markers = @()
+    $bounds = $null
+    $offset = 0
+    $position = 0
+
+    # 深链打开后，桌面会异步加载消息并自动滚到底部。
+    do
+    {
+        Start-Sleep -Milliseconds 180
+        try
+        {
+            $view = Get-ConversationView $title
+            if (!$view -or !$view.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll))
+            {
+                continue
+            }
+            $markers = @($view.FindAll([Windows.Automation.TreeScope]::Descendants, $filter) |
+                Where-Object { $_.Current.ClassName -match '^sr-only\b' })
+            if (!$markers.Count)
+            {
+                continue
+            }
+            $state = $scroll.Current
+            $bounds = $view.Current.BoundingRectangle
+            if (!$state.VerticallyScrollable -or $state.VerticalViewSize -ge 100 -or $bounds.Height -le 0)
+            {
+                return
+            }
+            $offset = $markers[-1].Current.BoundingRectangle.Top - $bounds.Top - 24
+            $position = $state.VerticalScrollPercent + $offset / $bounds.Height * 100 * $state.VerticalViewSize /
+                (100 - $state.VerticalViewSize)
+            $scroll.SetScrollPercent(-1, [Math]::Max(0.0, [Math]::Min(100.0, $position)))
+
+            return
+        }
+        catch
+        {
+            # 页面仍在切换时，旧的 UI Automation 节点可能已经失效。
+            $view = $null
+        }
+    } while ($clock.ElapsedMilliseconds -lt 3500)
+}
+
 function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
 {
     $window = $null
@@ -111,7 +218,7 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
     }
     do
     {
-        $window = Get-DictationWindow $title
+        $window = Get-ConversationDocument $title
         $start = Find-DictationButton $window 'Start'
         if (Find-DictationButton $window 'Cancel')
         {
@@ -166,7 +273,7 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
         }
         [CablePlayback]::Play($pcm)
         Start-Sleep -Milliseconds 300
-        $active = Get-DictationWindow $title
+        $active = Get-ConversationDocument $title
         $cancel = Find-DictationButton $active 'Cancel'
         $send = Find-DictationButton $active 'Send'
         if (![CablePlayback]::IsCapturing($desktopExe) -or !$send -or !$cancel -or !$recordingId -or

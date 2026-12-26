@@ -147,7 +147,7 @@ function Get-Threads
     $cursor = $null
     do
     {
-        $params = @{limit = 100; archived = $false}
+        $params = @{limit = 100; archived = $false; sortKey = 'updated_at'; sortDirection = 'desc'}
         if ($cursor)
         {
             $params.cursor = $cursor
@@ -430,6 +430,22 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
         $threadId = [guid]::Parse($item.id)
         Start-Process -FilePath "codex://threads/$threadId"
         $script:target = $item.id
+        if ($item.name -and @($threads | Where-Object name -eq $item.name).Count -eq 1)
+        {
+            Show-LatestAnswer $item.name
+        }
+
+        return $reply
+    }
+    if ($command -in 8, 9)
+    {
+        if ($recording -or !$item.name -or @($threads | Where-Object name -eq $item.name).Count -ne 1)
+        {
+            throw '无法确认当前会话，请重新打开。'
+        }
+        $step = if ($command -eq 8) { -1 } else { 1 }
+        Move-Conversation $item.name $step
+
         return $reply
     }
     if ($command -eq 4)
