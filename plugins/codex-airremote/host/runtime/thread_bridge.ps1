@@ -19,11 +19,6 @@ $recording = $null
 $lastRequest = $null
 $lastPage = $null
 $titleImages = @{}
-$voiceThread = $null
-$voiceAccepted = $false
-$voiceError = $false
-$voiceReady = $false
-$authRequired = $null
 $pendingRead = $null
 $stopSignal = $null
 $connected = $null
@@ -80,26 +75,6 @@ function Read-CodexMessage([int] $timeout)
         throw 'Codex server unavailable'
     }
     $response = $message | ConvertFrom-Json
-    if ($voiceThread -and $response.params.threadId -eq $voiceThread)
-    {
-        if ($response.method -eq 'thread/realtime/started')
-        {
-            $script:voiceReady = $true
-        }
-        if ($response.method -eq 'thread/realtime/error')
-        {
-            $script:voiceError = $true
-            if ($authRequired -and $response.params.message -match 'requires API key auth')
-            {
-                $null = $authRequired.Set()
-            }
-        }
-        if ($response.method -eq 'turn/started' -or
-            ($response.method -eq 'thread/realtime/transcript/done' -and $response.params.role -eq 'user'))
-        {
-            $script:voiceAccepted = $true
-        }
-    }
     return $response
 }
 
@@ -165,20 +140,27 @@ function Get-Threads
     } while ($cursor)
 }
 
+function Get-LatestTurn([string] $threadId)
+{
+    $turns = Invoke-Rpc 'thread/turns/list' @{
+        threadId = $threadId; limit = 1; sortDirection = 'desc'; itemsView = 'notLoaded'
+    }
+
+    return $turns.data[0]
+}
+
 function Get-State($item)
 {
     if ($item.status.activeFlags -contains 'waitingOnApproval' -or $item.status.activeFlags -contains 'waitingOnUserInput')
     {
         return '等待确认'
     }
-    $turns = Invoke-Rpc 'thread/turns/list' @{
-        threadId = $item.id; limit = 1; sortDirection = 'desc'; itemsView = 'notLoaded'
-    }
-    if (!$turns.data.Count)
+    $turn = Get-LatestTurn $item.id
+    if (!$turn)
     {
         return '待提问'
     }
-    switch ($turns.data[0].status)
+    switch ($turn.status)
     {
         'inProgress' { return '回答中' }
         'completed' { return '回答完成' }
@@ -339,75 +321,24 @@ function Send-Question($item)
     {
         throw 'Selected Codex thread is busy or unavailable'
     }
-    $resumed = (Invoke-Rpc 'thread/resume' @{threadId = $item.id}).thread
-    if ($resumed.id -ne $item.id)
+    if (!$current.name -or @($threads | Where-Object { $_.name -eq $current.name }).Count -ne 1)
     {
-        throw 'Unexpected Codex thread'
+        throw '会话标题为空或重复，无法确认目标。'
     }
-    $started = $false
-    $script:voiceThread = $item.id
-    $script:voiceAccepted = $false
-    $script:voiceError = $false
-    $script:voiceReady = $false
-    if ($authRequired)
+    $previous = Get-LatestTurn $item.id
+    Invoke-DesktopDictation $current.name $pcm
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do
     {
-        $null = $authRequired.Reset()
-    }
-    try
-    {
-        $null = Invoke-Rpc 'thread/realtime/start' @{
-            threadId = $item.id; outputModality = 'text'; transport = @{type = 'websocket'}
-            voiceSessionId = [guid]::NewGuid().ToString(); flushTranscriptTailOnSessionEnd = $true
-        }
-        $started = $true
-        $deadline = [Diagnostics.Stopwatch]::StartNew()
-        while (!$voiceReady -and !$voiceError -and $deadline.ElapsedMilliseconds -lt 10000)
+        Start-Sleep -Milliseconds 350
+        $newTurn = Get-LatestTurn $item.id
+        if ($newTurn.id -and $newTurn.id -ne $previous.id)
         {
-            $null = Read-CodexMessage 250
+            return $true
         }
-        if (!$voiceReady -or $voiceError)
-        {
-            throw 'Codex realtime session was not ready'
-        }
-        for ($offset = 0; $offset -lt $pcm.Length; $offset += 9600)
-        {
-            if ($voiceError)
-            {
-                throw 'Codex realtime audio failed'
-            }
-            $length = [Math]::Min(9600, $pcm.Length - $offset)
-            $null = Invoke-Rpc 'thread/realtime/appendAudio' @{
-                threadId = $item.id
-                audio = @{
-                    data = [Convert]::ToBase64String($pcm, $offset, $length)
-                    numChannels = 1; sampleRate = 24000; samplesPerChannel = $length / 2
-                }
-            }
-        }
-        $deadline = [Diagnostics.Stopwatch]::StartNew()
-        while (!$voiceAccepted -and !$voiceError -and $deadline.ElapsedMilliseconds -lt 5000)
-        {
-            $null = Read-CodexMessage 500
-        }
-    }
-    finally
-    {
-        try
-        {
-            if ($started)
-            {
-                $null = Invoke-Rpc 'thread/realtime/stop' @{threadId = $item.id}
-            }
-        }
-        finally
-        {
-            $script:voiceThread = $null
-        }
-    }
-    if ($voiceError)
-    {
-        throw 'Codex realtime audio failed'
-    }
+    } while ($deadline.ElapsedMilliseconds -lt 12000)
+
+    return $false
 }
 
 function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direction)
@@ -470,6 +401,10 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
     }
     if ($command -eq 4)
     {
+        if (![CablePlayback]::Available())
+        {
+            throw '请先安装 VB-CABLE 并在 Codex 中选用 CABLE Output。'
+        }
         Clear-Recording
         $script:recording = @{
             id = $id; threadId = $item.id; data = [IO.MemoryStream]::new()
@@ -485,8 +420,7 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
             {
                 throw 'Recording is not bound to this thread'
             }
-            Send-Question $item
-            if (!$voiceAccepted)
+            if (!(Send-Question $item))
             {
                 $reply.flags = 64
             }
@@ -713,9 +647,10 @@ try
         }
         $stopSignal = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteStop')
         $connected = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteConnected')
-        $authRequired = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\AirRemoteVoiceAuthRequired')
     }
     Add-Type -Path (Join-Path $PSScriptRoot "AirRemoteAudio.cs")
+    Add-Type -Path (Join-Path $PSScriptRoot "CablePlayback.cs")
+    . (Join-Path $PSScriptRoot 'desktop_dictation.ps1')
     Start-Server
     if ($Check)
     {
@@ -733,12 +668,7 @@ try
         {
             throw 'Empty title bitmap'
         }
-        $voices = (Invoke-Rpc 'thread/realtime/listVoices' @{}).voices
-        if (!$voices)
-        {
-            throw 'Codex realtime unavailable'
-        }
-        Write-Host 'Codex voice catalog available. Realtime authentication has not been tested.'
+        Write-Host "VB-CABLE ready: $([CablePlayback]::Available())"
         Write-Host "Codex threads: $($threads.Count), bitmap: $($page.data.Length) bytes"
         return
     }
@@ -768,10 +698,6 @@ finally
     if ($connected)
     {
         $connected.Dispose()
-    }
-    if ($authRequired)
-    {
-        $authRequired.Dispose()
     }
     if ($stopSignal)
     {

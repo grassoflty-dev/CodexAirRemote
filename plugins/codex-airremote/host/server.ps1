@@ -34,7 +34,7 @@ $actionTool = @{
 $usbPortSchema = @{type = 'string'; pattern = '^COM[0-9]+$'; description = '可选目标串口，默认使用唯一检测到的板卡。'}
 $deviceTools = @(
     @{
-        name = 'device_status'; description = '扫描 Air Remote，查询 USB 端口、蓝牙桥接、内置固件和本机时区。'
+        name = 'device_status'; description = '扫描 Air Remote，查询 USB 端口、蓝牙桥接、虚拟麦克风、内置固件和本机时区。'
         inputSchema = @{type = 'object'; properties = @{}; additionalProperties = $false}
         annotations = @{readOnlyHint = $true; destructiveHint = $false; openWorldHint = $false}
     }
@@ -240,7 +240,7 @@ function Invoke-Request($request)
             return @{
                 protocolVersion = $request.params.protocolVersion
                 capabilities = @{tools = @{}; resources = @{}}
-                serverInfo = @{name = 'codex-airremote'; version = '1.3.1'}
+                serverInfo = @{name = 'codex-airremote'; version = '1.4.0'}
             }
         }
         'ping' { return @{} }

@@ -1,0 +1,137 @@
+﻿Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class AirRemoteWindow
+{
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+}
+"@
+
+$dictationLabels = @{
+    Start = @('听写', '聽寫', 'Dictate')
+    Send = @('转录并发送', '轉錄並傳送', '轉錄並發送', 'Transcribe and send')
+    Cancel = @('取消听写', '取消聽寫', 'Cancel dictation')
+}
+
+function Find-DictationButton($window, [string] $operation)
+{
+    $names = foreach ($name in $dictationLabels[$operation])
+    {
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $name)
+    }
+    $byName = [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]$names)
+    $button = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+    $filter = [Windows.Automation.AndCondition]::new($byName, $button)
+    $matches = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $filter) |
+        Where-Object { $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
+
+    if ($matches.Count -eq 1)
+    {
+        return $matches[0]
+    }
+}
+
+# 只操作当前前台的 Codex 会话，避免把录音送到其他窗口或覆盖已有草稿。
+function Get-DictationWindow([string] $title)
+{
+    $handle = [AirRemoteWindow]::GetForegroundWindow()
+    $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
+    $desktop = Get-Process -Id $window.Current.ProcessId
+    $filter = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'RootWebArea')
+    $documents = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $filter) |
+        Where-Object { !$_.Current.IsOffscreen -and $_.Current.Name -ceq $title })
+
+    if ($desktop.Path -ne (Join-Path $root 'ChatGPT.exe') -or !$title -or $documents.Count -ne 1)
+    {
+        throw '请先在桌面端打开选中的 Codex 会话。'
+    }
+
+    return $window
+}
+
+function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
+{
+    $window = Get-DictationWindow $title
+    $desktopExe = Join-Path $root 'ChatGPT.exe'
+    $editor = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ClassNameProperty, 'ProseMirror')
+    $inputs = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, $editor) |
+        Where-Object { !$_.Current.IsOffscreen })
+    $start = Find-DictationButton $window 'Start'
+    $cancel = $null
+    $recordingId = $null
+    $sent = $false
+
+    if (![CablePlayback]::Available())
+    {
+        throw '请先安装 VB-CABLE 并在 Codex 中选用 CABLE Output。'
+    }
+    if (!$start -or $inputs.Count -ne 1 -or (Find-DictationButton $window 'Cancel'))
+    {
+        throw '当前会话无法开始听写。'
+    }
+    $draft = $inputs[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+    if (![string]::IsNullOrWhiteSpace($draft))
+    {
+        throw '请先处理输入框中的草稿。'
+    }
+    try
+    {
+        $start.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        do
+        {
+            Start-Sleep -Milliseconds 100
+            $cancel = Find-DictationButton $window 'Cancel'
+        } while (!$cancel -and $clock.ElapsedMilliseconds -lt 3000)
+        if (!$cancel)
+        {
+            throw '桌面听写未启动，请检查麦克风权限。'
+        }
+        $recordingId = $cancel.GetRuntimeId() -join '.'
+        $clock.Restart()
+        while (![CablePlayback]::IsCapturing($desktopExe) -and $clock.ElapsedMilliseconds -lt 3000)
+        {
+            Start-Sleep -Milliseconds 100
+        }
+        if (![CablePlayback]::IsCapturing($desktopExe))
+        {
+            throw '请在 Codex 麦克风设置中选择 CABLE Output。'
+        }
+        [CablePlayback]::Play($pcm)
+        Start-Sleep -Milliseconds 300
+        $active = Get-DictationWindow $title
+        $cancel = Find-DictationButton $active 'Cancel'
+        $send = Find-DictationButton $active 'Send'
+        if (![CablePlayback]::IsCapturing($desktopExe) -or !$send -or !$cancel -or !$recordingId -or
+            ($cancel.GetRuntimeId() -join '.') -ne $recordingId -or
+            $active.Current.NativeWindowHandle -ne $window.Current.NativeWindowHandle)
+        {
+            throw '听写会话已变化，已停止发送。'
+        }
+        $send.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $sent = $true
+    }
+    finally
+    {
+        if (!$sent -and $recordingId)
+        {
+            try
+            {
+                $cancel = Find-DictationButton $window 'Cancel'
+                if ($cancel -and ($cancel.GetRuntimeId() -join '.') -eq $recordingId)
+                {
+                    $cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                }
+            }
+            catch
+            {
+                Write-Warning '桌面听写已结束或无法取消。'
+            }
+        }
+    }
+}

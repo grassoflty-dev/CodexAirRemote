@@ -48,6 +48,8 @@ finally
 $files = @(
     'windows\host\thread_bridge.ps1'
     'windows\host\AirRemoteAudio.cs'
+    'windows\host\CablePlayback.cs'
+    'windows\host\desktop_dictation.ps1'
     'firmware\build\codex_air_remote.bin'
     'firmware\build\partition_table\partition-table.bin'
 )

@@ -32,27 +32,16 @@ function Get-BridgeState
 
 function Get-VoiceStatus
 {
-    $event = $null
+    if (!('CablePlayback' -as [type]))
+    {
+        Add-Type -Path (Join-Path $runtime 'CablePlayback.cs')
+    }
+    if (![CablePlayback]::Available())
+    {
+        return '请安装 VB-CABLE 并重启，再在 Codex 麦克风设置中选择 CABLE Output。'
+    }
 
-    try
-    {
-        $event = [Threading.EventWaitHandle]::OpenExisting('Local\AirRemoteVoiceAuthRequired')
-        if ($event.WaitOne(0))
-        {
-            return '语音发送失败，Codex 实时语音需要 OpenAI API 密钥。'
-        }
-    }
-    catch [Threading.WaitHandleCannotBeOpenedException]
-    {
-        return
-    }
-    finally
-    {
-        if ($event)
-        {
-            $event.Dispose()
-        }
-    }
+    return 'VB-CABLE 已检测到。请在 Codex 麦克风设置中选择 CABLE Output。'
 }
 
 function Start-Bridge
@@ -238,7 +227,7 @@ function Get-Digest([string] $path)
 
 function Test-Bundle
 {
-    foreach ($name in 'esptool.exe', 'partition-table.bin', 'codex_air_remote.bin', 'thread_bridge.ps1', 'AirRemoteAudio.cs')
+    foreach ($name in 'esptool.exe', 'partition-table.bin', 'codex_air_remote.bin', 'thread_bridge.ps1', 'AirRemoteAudio.cs', 'CablePlayback.cs', 'desktop_dictation.ps1')
     {
         if (!$manifest.files.PSObject.Properties[$name])
         {

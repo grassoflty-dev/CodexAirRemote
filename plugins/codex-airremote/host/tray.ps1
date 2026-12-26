@@ -133,7 +133,7 @@ function Update-Panel($status)
     if ($status.voice -and !$status.message)
     {
         $feedback.Text = $status.voice
-        $feedback.ForeColor = [Drawing.Color]::Firebrick
+        $feedback.ForeColor = $muted
     }
 }
 
@@ -211,11 +211,19 @@ function Initialize-Panel
     $flash.ForeColor = $white
     $script:buttons = @($scan, $pair, $toggle, $sync, $backup, $flash, $wifi)
     $script:usbButtons = @($sync, $backup, $flash, $wifi)
-    $script:feedback = New-Label '' 24 367 432
+    $mic = New-Label '开发板麦克风' 24 367 170
+    $driver = [Windows.Forms.Button]::new()
+    $driver.Text = '获取 VB-CABLE'
+    $driver.SetBounds(296, 366, 160, 36)
+    $driver.FlatStyle = 'Flat'
+    $driver.BackColor = $white
+    $driver.Add_Click({ Start-Process 'https://vb-audio.com/Cable/' })
+    $form.Controls.Add($driver)
+    $script:feedback = New-Label '' 24 417 432
     $feedback.Height = 68
     $feedback.ForeColor = $muted
     $feedback.TextAlign = 'TopLeft'
-    foreach ($y in 87, 179, 271, 361)
+    foreach ($y in 87, 179, 271, 361, 411)
     {
         $line = [Windows.Forms.Panel]::new()
 
@@ -262,7 +270,7 @@ try
     $form.Font = $uiFont
     $form.BackColor = $background
     $form.AutoScaleMode = 'Dpi'
-    $form.ClientSize = [Drawing.Size]::new(480, 445)
+    $form.ClientSize = [Drawing.Size]::new(480, 495)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
