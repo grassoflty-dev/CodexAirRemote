@@ -11,8 +11,8 @@
     {
         throw 'Wi-Fi 密码须为 8 至 63 字节。'
     }
-    $nameHex = [BitConverter]::ToString($nameBytes).Replace('-', '')
-    $passHex = [BitConverter]::ToString($passBytes).Replace('-', '')
+    $nameHex = [BitConverter]::ToString($nameBytes).Replace('-', '').ToLowerInvariant()
+    $passHex = [BitConverter]::ToString($passBytes).Replace('-', '').ToLowerInvariant()
 
     return "AR1W $nameHex $passHex"
 }

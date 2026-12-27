@@ -143,9 +143,13 @@ function Read-Reply($serial, [string] $request, [string] $expected)
             {
                 return $line
             }
-            if ($line -match '^AR1 WIFI (INVALID|STORE FAILED)$')
+            if ($line -eq 'AR1 WIFI INVALID')
             {
-                throw '开发板拒绝保存 Wi-Fi 配置。'
+                throw '开发板拒绝了 Wi-Fi 参数，请检查网络名称和密码的字节长度。'
+            }
+            if ($line -eq 'AR1 WIFI STORE FAILED')
+            {
+                throw '开发板未能将 Wi-Fi 配置写入 NVS。'
             }
             if ($line -match '^AR1[ZT] ERR')
             {
