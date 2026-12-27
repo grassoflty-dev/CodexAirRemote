@@ -27,7 +27,10 @@ enum
     THREAD_STALE = 8,
     THREAD_RECORDING = 16,
     THREAD_UNCHANGED = 32,
-    THREAD_UNCONFIRMED = 64
+    THREAD_UNCONFIRMED = 64,
+    THREAD_EXTENDED = 128,
+    THREAD_PROGRESS_DICTATION = 128,
+    THREAD_PROGRESS_CONFIRM = 129
 };
 
 typedef struct
@@ -52,3 +55,4 @@ void thread_link_init(void);
 bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_ble_gatts_cb_param_t *param);
 void thread_link_request(uint8_t command, uint16_t page, uint8_t row);
 bool thread_link_take(thread_page_t *page);
+uint8_t thread_link_take_progress(void);

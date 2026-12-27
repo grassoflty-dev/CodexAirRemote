@@ -297,7 +297,7 @@ static void capture(void *arg)
     {
         outcome = THREAD_MIC_LIMIT;
     }
-    if (outcome != THREAD_MIC_OK)
+    if (outcome != THREAD_MIC_OK && outcome != THREAD_MIC_LIMIT)
     {
         atomic_store(&result, outcome);
     }
@@ -306,6 +306,10 @@ static void capture(void *arg)
         packet.samples = 0;
         xQueueSend(audio_queue, &packet, portMAX_DELAY);
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    }
+    if (outcome == THREAD_MIC_LIMIT && atomic_load(&result) == THREAD_MIC_OK)
+    {
+        atomic_store(&result, THREAD_MIC_LIMIT);
     }
     vQueueDelete(audio_queue);
     audio_queue = NULL;

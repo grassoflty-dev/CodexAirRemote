@@ -52,6 +52,7 @@ static thread_request_t request;
 static thread_page_t incoming;
 static uint16_t received;
 static bool complete;
+static uint8_t progress;
 
 _Static_assert(sizeof(thread_request_t) == 8, "request layout");
 
@@ -129,6 +130,7 @@ void thread_link_request(uint8_t command, uint16_t page, uint8_t row)
     request.page = page;
     request.row = row;
     complete = false;
+    progress = 0;
     received = 0;
     packet = request;
     notify = subscribed && command != 0;
@@ -138,6 +140,18 @@ void thread_link_request(uint8_t command, uint16_t page, uint8_t row)
     {
         esp_ble_gatts_send_indicate(profile, conn, handles[VALUE], sizeof(packet), (uint8_t *)&packet, false);
     }
+}
+
+uint8_t thread_link_take_progress(void)
+{
+    uint8_t stage;
+
+    xSemaphoreTake(lock, portMAX_DELAY);
+    stage = progress;
+    progress = 0;
+    xSemaphoreGive(lock);
+
+    return stage;
 }
 
 bool thread_link_take(thread_page_t *page)
@@ -156,7 +170,7 @@ bool thread_link_take(thread_page_t *page)
         {
             page->flags &= THREAD_PREV | THREAD_NEXT;
         }
-        else if (incoming.flags & (THREAD_ERROR | THREAD_STALE) ||
+        else if ((!incoming.count && (incoming.flags & (THREAD_ERROR | THREAD_STALE))) ||
                  (request.command >= THREAD_OPEN && request.command != THREAD_STATUS))
         {
             page->flags = (page->flags & (THREAD_PREV | THREAD_NEXT)) | incoming.flags;
@@ -165,8 +179,12 @@ bool thread_link_take(thread_page_t *page)
         {
             uint16_t offset = request.row == THREAD_STEP_PREV ? 0 : 4 * THREAD_HALF_BYTES;
 
+            if (request.command == THREAD_STATUS)
+            {
+                offset = ((incoming.flags >> 2) & 3) * 2 * THREAD_HALF_BYTES;
+            }
             memcpy(page->bitmap + offset, incoming.bitmap, 2 * THREAD_HALF_BYTES);
-            page->flags = incoming.flags;
+            page->flags = incoming.flags & (THREAD_PREV | THREAD_NEXT);
         }
         else
         {
@@ -189,6 +207,7 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     uint8_t count;
     uint8_t flags;
     bool single_row;
+    bool status_row;
 
     if (length < 8)
     {
@@ -203,13 +222,22 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     {
         return ESP_GATT_OK;
     }
-    single_row = request.command == THREAD_PAGE &&
-                 (request.row == THREAD_STEP_PREV || request.row == THREAD_STEP_NEXT);
-    if (offset != received || count > THREAD_ROWS || (flags & ~127) ||
+    if (request.command == THREAD_SEND && request.row == THREAD_EXTENDED && !offset && !count && !size &&
+        (flags == THREAD_PROGRESS_DICTATION || flags == THREAD_PROGRESS_CONFIRM))
+    {
+        progress = flags;
+
+        return ESP_GATT_OK;
+    }
+    status_row = request.command == THREAD_STATUS && request.row == THREAD_EXTENDED &&
+                 count == 1 && flags >= THREAD_EXTENDED && flags < THREAD_EXTENDED + 12;
+    single_row = status_row || (request.command == THREAD_PAGE &&
+                 (request.row == THREAD_STEP_PREV || request.row == THREAD_STEP_NEXT));
+    if (offset != received || count > THREAD_ROWS || (!status_row && (flags & ~127)) ||
         (flags == THREAD_UNCONFIRMED && request.command != THREAD_SEND) ||
         (flags == THREAD_UNCHANGED && request.command != THREAD_STATUS) ||
         (count && (count != THREAD_ROWS && !(count == 1 && single_row))) ||
-        (count && (flags & ~(THREAD_PREV | THREAD_NEXT))) ||
+        (count && !status_row && (flags & ~(THREAD_PREV | THREAD_NEXT))) ||
         (request.command >= THREAD_OPEN && request.command != THREAD_STATUS && count) ||
         offset + size > count * 2 * THREAD_HALF_BYTES || (!size && count))
     {
@@ -328,6 +356,7 @@ bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_
         mtu = 23;
         congested = false;
         request.command = 0;
+        progress = 0;
         complete = false;
         xSemaphoreGive(lock);
     }

@@ -31,6 +31,7 @@ static uint16_t page;
 static bool detail;
 static bool recording;
 static bool finishing;
+static bool limit_reached;
 static thread_mic_result_t cancel_reason;
 static bool return_after_cancel;
 static lv_obj_t *buttons[2];
@@ -124,7 +125,7 @@ static void request_with_reason(uint8_t command, thread_mic_result_t reason)
     {
         finishing = true;
         thread_mic_stop(true);
-        lv_label_set_text_static(header, "正在结束录音");
+        lv_label_set_text_static(header, "正在上传录音");
 
         return;
     }
@@ -160,14 +161,15 @@ static void request_with_reason(uint8_t command, thread_mic_result_t reason)
     else if (command == THREAD_SEND || command == THREAD_CANCEL)
     {
         lv_obj_set_hidden(meter, true);
-        lv_label_set_text_static(header, command == THREAD_SEND ? "正在发送" : "正在取消");
+        lv_label_set_text_static(header, command == THREAD_SEND ? "正在上传录音" : "正在取消");
     }
     if (command == THREAD_START || command == THREAD_SEND || command == THREAD_CANCEL)
     {
         thread_mic_diagnostics(command, reason);
     }
     cancel_reason = reason;
-    thread_link_request(command, page, (uint8_t)reason);
+    thread_link_request(command, page, command == THREAD_SEND || command == THREAD_STATUS ?
+                        THREAD_EXTENDED : (uint8_t)reason);
 }
 
 static void request(uint8_t command)
@@ -447,7 +449,19 @@ void thread_panel_tick(void)
     {
         thread_mic_result_t outcome = thread_mic_result();
 
-        if (finishing && outcome == THREAD_MIC_OK)
+        if (outcome == THREAD_MIC_LIMIT && !finishing)
+        {
+            if (!limit_reached)
+            {
+                limit_reached = true;
+                lv_obj_set_hidden(meter, true);
+                lv_label_set_text_static(header, "录音已结束");
+                app_ui_note_activity();
+            }
+
+            return;
+        }
+        if (finishing && (outcome == THREAD_MIC_OK || outcome == THREAD_MIC_LIMIT))
         {
             finishing = false;
             recording = false;
@@ -468,6 +482,20 @@ void thread_panel_tick(void)
     {
         return;
     }
+    if (pending == THREAD_SEND)
+    {
+        uint8_t stage = thread_link_take_progress();
+
+        app_ui_note_activity();
+        if (stage == THREAD_PROGRESS_DICTATION)
+        {
+            lv_label_set_text_static(header, "桌面语音输入");
+        }
+        else if (stage == THREAD_PROGRESS_CONFIRM)
+        {
+            lv_label_set_text_static(header, "正在确认发送");
+        }
+    }
     if (!ble_mouse_connected() || lv_tick_elaps(started) > (pending == THREAD_SEND ? 90000 : 12000))
     {
         if (pending == THREAD_START || pending == THREAD_CANCEL || pending == THREAD_SEND)
@@ -482,9 +510,10 @@ void thread_panel_tick(void)
         }
         open_after_page = false;
         refreshed = lv_tick_get();
+        command = pending;
         thread_link_request(pending == THREAD_START ? THREAD_CANCEL : 0, page, 0);
         pending = 0;
-        lv_label_set_text_static(header, "请检查电脑桥接");
+        lv_label_set_text_static(header, command == THREAD_SEND ? "请查看电脑确认" : "请检查电脑桥接");
         return;
     }
     if (!thread_link_take(&visible))
@@ -538,6 +567,7 @@ void thread_panel_tick(void)
         show_detail(!return_after_cancel);
         if (recording)
         {
+            limit_reached = false;
             recording_started = lv_tick_get();
             elapsed_seconds = 0;
             lv_bar_set_value(meter, 0, LV_ANIM_OFF);
@@ -551,7 +581,7 @@ void thread_panel_tick(void)
             }
             else if (command == THREAD_CANCEL && cancel_reason != THREAD_MIC_OK)
             {
-                const char *message = "蓝牙发送失败";
+                const char *message = "蓝牙忙，录音已取消";
 
                 if (cancel_reason == THREAD_MIC_READ_ERROR || cancel_reason == THREAD_MIC_START_ERROR)
                 {
@@ -560,10 +590,6 @@ void thread_panel_tick(void)
                 else if (cancel_reason == THREAD_MIC_LINK_LOST)
                 {
                     message = "请连接蓝牙";
-                }
-                else if (cancel_reason == THREAD_MIC_LIMIT)
-                {
-                    message = "录音已取消";
                 }
                 lv_label_set_text_static(header, message);
             }

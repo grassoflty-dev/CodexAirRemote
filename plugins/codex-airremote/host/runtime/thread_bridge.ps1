@@ -436,7 +436,7 @@ function Wait-RecordingEnd($queue)
     Write-BridgeTrace '结束帧' "等待 $($timer.ElapsedMilliseconds) ms 帧数=$($recording.next) 结束=$($recording.ended)"
 }
 
-function Send-Question($item)
+function Send-Question($item, $progress)
 {
     if (!$recording.ended -or $recording.invalid -or $recording.next -lt 5)
     {
@@ -463,9 +463,17 @@ function Send-Question($item)
     $previous = Get-LatestTurn $item.id
     $script:bridgeStage = '桌面听写'
     Write-BridgeTrace $bridgeStage "开始播放 $($recording.next) 帧"
+    if ($progress)
+    {
+        & $progress 128
+    }
     Invoke-DesktopDictation $current.name $pcm
     $script:bridgeStage = '等待桌面发送确认'
     Write-BridgeTrace $bridgeStage '已提交'
+    if ($progress)
+    {
+        & $progress 129
+    }
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     do
     {
@@ -483,7 +491,49 @@ function Send-Question($item)
     return $false
 }
 
-function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direction)
+# 后台刷新只需传变化的行，旧版设备仍使用整页响应。
+function Get-PageUpdate($page, $previous, [bool] $extended)
+{
+    $changed = @()
+    $old = [byte[]]::new(2400)
+    $row = $null
+    $offset = 0
+    $data = [byte[]]::new(2400)
+
+    if (!$previous -or $page.data.Length -ne 7200 -or $previous.data.Length -ne 7200 -or
+        $previous.flags -ne $page.flags)
+    {
+        return $page
+    }
+    if ([System.Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($page.data, $previous.data))
+    {
+        return @{flags = 32; data = [byte[]]::new(0)}
+    }
+    if (!$extended)
+    {
+        return $page
+    }
+    for ($row = 0; $row -lt 3; $row++)
+    {
+        $offset = $row * 2400
+        [Array]::Copy($page.data, $offset, $data, 0, 2400)
+        [Array]::Copy($previous.data, $offset, $old, 0, 2400)
+        if (![System.Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($data, $old))
+        {
+            $changed += $row
+        }
+    }
+    if ($changed.Count -ne 1)
+    {
+        return $page
+    }
+    $row = $changed[0]
+    [Array]::Copy($page.data, $row * 2400, $data, 0, 2400)
+
+    return @{flags = (128 + $row * 4 + $page.flags); data = $data}
+}
+
+function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direction, $progress)
 {
     if ($command -in 1, 6)
     {
@@ -493,6 +543,7 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
     {
         $script:threads = @(Get-Threads)
         $script:target = $null
+        $script:lastPage = $null
     }
     if ($command -in 1, 2, 7)
     {
@@ -505,12 +556,11 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
             $titleImages.Clear()
         }
         $page = Get-Page $index
-        if ($command -eq 7 -and $lastPage -and $page.data.Length -and
-            [System.Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($page.data, $lastPage.data))
+        $script:pendingPage = $page
+        if ($command -eq 7)
         {
-            return @{flags = 32; data = [byte[]]::new(0)}
+            return Get-PageUpdate $page $lastPage ($direction -eq 128)
         }
-        $script:lastPage = $page
         if ($command -eq 2 -and $direction -in 1, 2 -and $page.data.Length)
         {
             $offset = if ($direction -eq 1) { 0 } else { 4800 }
@@ -580,7 +630,7 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
             {
                 throw '录音与目标会话不匹配，请重新选择会话并录音。'
             }
-            if (!(Send-Question $item))
+            if (!(Send-Question $item $progress))
             {
                 $reply.flags = 64
             }
@@ -597,7 +647,40 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
     return $reply
 }
 
-function Write-Reply($characteristic, [uint32] $id, $reply, $device)
+# 写入长页面期间检查通知队列，遇到更新的请求就停止发送旧分片。
+function Test-NewPageRequest($queue, [uint32] $id)
+{
+    $event = $null
+    $buffer = $null
+    $reader = $null
+
+    while ($queue.TryTake([ref]$event, 0))
+    {
+        $buffer = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattValueChangedEventArgs].GetProperty('CharacteristicValue').GetValue($event)
+        if ($buffer.Length -ne 8)
+        {
+            $null = Receive-Audio $buffer
+            continue
+        }
+        $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod('FromBuffer').Invoke($null, @($buffer))
+        try
+        {
+            $reader.ByteOrder = 'LittleEndian'
+            if ($reader.ReadUInt32() -ne $id)
+            {
+                return $true
+            }
+        }
+        finally
+        {
+            ([System.IDisposable]$reader).Dispose()
+        }
+    }
+
+    return $false
+}
+
+function Write-Reply($characteristic, [uint32] $id, $reply, $device, $queue = $null)
 {
     $length = $reply.data.Length
     if ($length -notin 0, 2400, 7200)
@@ -615,6 +698,12 @@ function Write-Reply($characteristic, [uint32] $id, $reply, $device)
     $offset = 0
     do
     {
+        if ($length -and $queue -and (Test-NewPageRequest $queue $id))
+        {
+            Write-BridgeTrace '页面已更新' "停止旧页回传，已写 $offset 字节"
+
+            return $false
+        }
         $size = [Math]::Min($capacity, $length - $offset)
         $writer = [Windows.Storage.Streams.DataWriter,Windows.Storage.Streams,ContentType=WindowsRuntime]::new()
         try
@@ -642,6 +731,8 @@ function Write-Reply($characteristic, [uint32] $id, $reply, $device)
         }
         $offset += $size
     } while ($offset -lt $length)
+
+    return $true
 }
 
 # Windows PowerShell 5.1 通过 WinRT 的事件令牌订阅通知，回调线程只负责入队。
@@ -664,6 +755,7 @@ function Register-Notifications($characteristic)
 function Connect-Board
 {
     $script:bridgeStage = '查找设备'
+    $script:lastPage = $null
     $board = Get-Board
     $device = Wait-Result ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($board.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
     $service = $null
@@ -743,6 +835,8 @@ function Connect-Board
             if ($command -and $id -ne $lastRequest)
             {
                 $script:lastRequest = $id
+                $script:pendingPage = $null
+                $progress = $null
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 $script:bridgeStage = "处理请求 $command"
                 if ($command -in 4, 5, 6)
@@ -770,7 +864,15 @@ function Connect-Board
                         }
                         Write-BridgeTrace '取消录音' "$reason 帧数=$($recording.next)"
                     }
-                    $reply = Invoke-Control $command $index $id $direction
+                    if ($command -eq 5 -and $direction -eq 128)
+                    {
+                        $progress = {
+                            param([int] $stage)
+
+                            $null = Write-Reply $characteristic $id @{flags = $stage; data = [byte[]]::new(0)} $device
+                        }
+                    }
+                    $reply = Invoke-Control $command $index $id $direction $progress
                 }
                 catch
                 {
@@ -784,12 +886,20 @@ function Connect-Board
                 }
                 $script:bridgeStage = "回复请求 $command"
                 $prepareMs = $timer.ElapsedMilliseconds
-                Write-Reply $characteristic $id $reply $device
+                if (!(Write-Reply $characteristic $id $reply $device $subscription.queue))
+                {
+                    $script:lastPage = $null
+                    continue
+                }
+                if ($pendingPage)
+                {
+                    $script:lastPage = $pendingPage
+                }
                 if ($command -in 4, 5, 6 -or $timer.ElapsedMilliseconds -ge 1500)
                 {
                     $writeMs = $timer.ElapsedMilliseconds - $prepareMs
 
-                    Write-BridgeTrace $bridgeStage "处理 $prepareMs ms 蓝牙回传 $writeMs ms 标志=$($reply.flags)"
+                    Write-BridgeTrace $bridgeStage "处理 $prepareMs ms 蓝牙回传 $writeMs ms 数据=$($reply.data.Length) 标志=$($reply.flags)"
                 }
             }
             do
