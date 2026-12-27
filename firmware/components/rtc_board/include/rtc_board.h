@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "esp_err.h"
 
@@ -27,14 +28,8 @@ esp_err_t rtc_board_init(void);
 /* True when the RTC answered on the bus during rtc_board_init(). */
 bool rtc_board_present(void);
 
-/* Write "HH:MM" (24 h) into out; "--:--" while no valid time source exists. */
-void rtc_board_time_text(char *out, size_t size);
-
-/* Write "YYYY/MM/DD" into out; "----/--/--" while no valid time source exists. */
-void rtc_board_date_text(char *out, size_t size);
-
-/* Current local second (0..59), or -1 while no valid time source exists. */
-int rtc_board_second(void);
+/* 一次读取本地日期和时间，时钟无效时返回 false。 */
+bool rtc_board_local_time(struct tm *out);
 
 /* Apply a UTC unix timestamp: stores it in the RTC backup domain (so the clock
  * keeps running across power-off) and in the system clock (so time() agrees). */

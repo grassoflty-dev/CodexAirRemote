@@ -82,7 +82,7 @@ static esp_err_t rtc_read(uint8_t reg, uint8_t *data, size_t length)
 
 /* Read the seven time registers into a struct tm using the usual conventions
  * (year since 1900, month 0..11). The values are UTC, matching what AR1T
- * writes; the display offset is applied later in current_local(). */
+ * writes; the display offset is applied later in rtc_board_local_time(). */
 static esp_err_t read_fields(struct tm *out)
 {
     uint8_t regs[RTC_TIME_REGS];
@@ -162,10 +162,10 @@ static bool current_utc(int64_t *unix_seconds)
 }
 
 /* UTC + the configured offset, broken down for the display. */
-static bool current_local(struct tm *out)
+bool rtc_board_local_time(struct tm *out)
 {
     int64_t utc = 0;
-    if (!current_utc(&utc)) {
+    if (!out || !current_utc(&utc)) {
         return false;
     }
     time_t local = (time_t)(utc + (int64_t)s_tz_minutes * 60);
@@ -263,53 +263,6 @@ bool rtc_board_present(void)
 }
 
 /* Current local wall time: system clock or RTC (both UTC) + the NVS offset. */
-void rtc_board_time_text(char *out, size_t size)
-{
-    if (!out || size == 0) {
-        return;
-    }
-    if (size < 6) {
-        out[0] = 0;
-        return;
-    }
-    struct tm now;
-    if (!current_local(&now)) {
-        snprintf(out, size, "--:--");
-        return;
-    }
-    snprintf(out, size, "%02d:%02d", now.tm_hour, now.tm_min);
-}
-
-void rtc_board_date_text(char *out, size_t size)
-{
-    if (!out || size == 0) {
-        return;
-    }
-    if (size < 11) {
-        out[0] = 0;
-        return;
-    }
-    struct tm now;
-    if (!current_local(&now)) {
-        snprintf(out, size, "----/--/--");
-        return;
-    }
-    snprintf(out, size, "%04d/%02d/%02d", now.tm_year + 1900, now.tm_mon + 1, now.tm_mday);
-}
-/* PCF85063A holds UTC; the display offset is applied by current_local(). */
-int rtc_board_second(void)
-{
-    struct tm now;
-
-    if (!current_local(&now))
-    {
-        return -1;
-    }
-
-    return now.tm_sec;
-}
-
-
 esp_err_t rtc_board_set_unix(int64_t unix_seconds)
 {
     if (unix_seconds < RTC_MIN_UNIX || unix_seconds > RTC_MAX_UNIX) {
@@ -385,7 +338,7 @@ esp_err_t rtc_board_set_tz_minutes(int minutes)
     }
     s_tz_minutes = minutes;
     struct tm shown;
-    if (current_local(&shown)) {
+    if (rtc_board_local_time(&shown)) {
         ESP_LOGI(TAG, "display tz set to %+d min, local now %04d-%02d-%02d %02d:%02d:%02d",
                  minutes, shown.tm_year + 1900, shown.tm_mon + 1, shown.tm_mday, shown.tm_hour,
                  shown.tm_min, shown.tm_sec);

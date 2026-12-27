@@ -1,0 +1,21 @@
+#pragma once
+
+/* AMOLED 页面共用色板，亮度滑条的白色填充保留独立的高对比度。 */
+enum
+{
+    UI_BG = 0x05080D,
+    UI_SURFACE = 0x121D2A,
+    UI_TEXT = 0xE7EFF9,
+    UI_MUTED = 0x98AABD,
+    UI_PRESSED = 0x36516A,
+    UI_CODEX = 0x29264C,
+    UI_SELECTED = 0x484582,
+    UI_MOUSE = 0x103632,
+    UI_ACTIVE = 0x14655C,
+    UI_CONNECTED = 0x56D9BC,
+    UI_OFFLINE = 0x617183,
+    UI_CANCEL = 0x743C4E,
+    UI_WARNING = 0xFF9585,
+    UI_CLOCK = 0xA8BCCD,
+    UI_SECONDS = 0x758FA6
+};

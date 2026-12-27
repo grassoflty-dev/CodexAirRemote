@@ -14,6 +14,7 @@
  */
 #include "settings_panel.h"
 #include "thread_panel.h"
+#include "ui_palette.h"
 
 #include <stdbool.h>
 
@@ -57,14 +58,10 @@ static const char *TAG = "settings";
 #define CLOSE_ZONE_Y 420
 #define CLOSE_MIN_DY 70
 
-/* 与主页面同一套色板：背景 0x0b121d、按钮底色 0x182638（见 app_ui.c）。 */
-#define PANEL_BG 0x0b121d
 #define PANEL_TRACK 0x38383a
 #define PANEL_FILL 0xf5f5f7
-#define ROTATE_BG 0x182638
-#define ROTATE_BG_PRESSED 0x405777
-#define ROTATE_BORDER 0x54719e
-#define ROTATE_BORDER_PRESSED 0x7fa3d1
+#define ROTATE_BORDER 0x526982
+#define ROTATE_BORDER_PRESSED UI_CONNECTED
 
 LV_FONT_DECLARE(ui_font_settings_zh_24);
 
@@ -82,7 +79,7 @@ static bool flat_styles_ready;
 static void flat_rect(lv_obj_t *obj, unsigned index)
 {
     if (!flat_styles_ready) {
-        const uint32_t colors[] = {PANEL_BG, ROTATE_BG};
+        const uint32_t colors[] = {UI_BG, UI_SURFACE};
         for (unsigned i = 0; i < sizeof(colors) / sizeof(colors[0]); ++i) {
             lv_style_init(&flat_styles[i]);
             lv_style_set_bg_color(&flat_styles[i], lv_color_hex(colors[i]));
@@ -93,7 +90,7 @@ static void flat_rect(lv_obj_t *obj, unsigned index)
         lv_style_set_border_width(&rotate_style, 2);
         lv_style_set_border_color(&rotate_style, lv_color_hex(ROTATE_BORDER));
         lv_style_init(&rotate_style_pressed);
-        lv_style_set_bg_color(&rotate_style_pressed, lv_color_hex(ROTATE_BG_PRESSED));
+        lv_style_set_bg_color(&rotate_style_pressed, lv_color_hex(UI_PRESSED));
         lv_style_set_border_color(&rotate_style_pressed, lv_color_hex(ROTATE_BORDER_PRESSED));
         flat_styles_ready = true;
     }
@@ -297,12 +294,12 @@ static void panel_build(void)
     rotate_label = lv_label_create(rotate);
     lv_label_set_text_static(rotate_label, "旋转\n0度");
     lv_obj_set_style_text_font(rotate_label, &ui_font_settings_zh_24, 0);
-    lv_obj_set_style_text_color(rotate_label, lv_color_white(), 0);
+    lv_obj_set_style_text_color(rotate_label, lv_color_hex(UI_TEXT), 0);
     lv_obj_set_style_text_align(rotate_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(rotate_label);
 
     /* 旋转失败/内存不足时的可见提示（默认空），上下两列下方居中。 */
-    rotate_hint = panel_label(overlay, "", &ui_font_settings_zh_24, 0xe5534b, 24, 408);
+    rotate_hint = panel_label(overlay, "", &ui_font_settings_zh_24, UI_WARNING, 24, 408);
     lv_obj_set_width(rotate_hint, PANEL_W - 48);
     lv_obj_set_style_text_align(rotate_hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_clear_flag(rotate_hint, LV_OBJ_FLAG_CLICKABLE);

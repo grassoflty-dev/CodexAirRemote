@@ -29,6 +29,7 @@ static int display_rotation = 0;
  * tick 里、确认没有帧在飞之后才真正写 MADCTL。 */
 static volatile int pending_rotation = 0;
 static volatile bool rotation_pending = false;
+static lv_timer_t *rotation_timer;
 /* 旋转请求等待"无帧在飞"的起点；超过 ROTATION_FLUSH_TIMEOUT_MS 就放弃本次旋转。 */
 static uint32_t rotation_flush_since = 0;
 /* 一次性的旋转完成回调（settings_panel 注册，用于恢复 overlay）。 */
@@ -208,9 +209,15 @@ extern "C" int Lvgl_RequestDisplayRotation(int degrees)
     }
     degrees = (degrees / 90) * 90;
 
+    if (!rotation_timer)
+    {
+        return display_rotation;
+    }
     pending_rotation = degrees;
     rotation_flush_since = 0;
     rotation_pending = true;
+    lv_timer_resume(rotation_timer);
+    lv_timer_reset(rotation_timer);
 
     /* 返回当前已生效角度（请求是异步的；真正结果由完成回调给出）。 */
     return display_rotation;
@@ -227,9 +234,9 @@ static void rotation_timer_cb(lv_timer_t *timer)
     lvgl_rotation_result_t result = LVGL_ROTATION_OK;
     lvgl_rotation_done_cb_t done;
 
-    (void)timer;
     if (!rotation_pending || disp == NULL || disp_port == NULL)
     {
+        lv_timer_pause(timer);
         return;
     }
 
@@ -249,6 +256,7 @@ static void rotation_timer_cb(lv_timer_t *timer)
             return;
         }
         rotation_pending = false;
+        lv_timer_pause(timer);
         rotation_flush_since = 0;
         ESP_LOGE(TAG, "settings: rotation aborted (flush busy %u ms), keeping %d deg",
                  (unsigned)waited, display_rotation);
@@ -264,6 +272,7 @@ static void rotation_timer_cb(lv_timer_t *timer)
     rotation_flush_since = 0;
     degrees = pending_rotation;
     rotation_pending = false;
+    lv_timer_pause(timer);
     (void)apply_display_rotation(degrees, &result);
     done = rotation_done_cb;
     rotation_done_cb = NULL;
@@ -355,7 +364,11 @@ void Lvgl_PortInit(DisplayPort &display) {
     /* 旋转在面板里做，这里只保留 adapter 自己的刷屏回调（它在 SPI 传输完成
      * 的中断里回调 flush_ready）；另外给 flush 等待加 100 ms 超时兜底。 */
     lv_display_set_flush_wait_cb(disp, flush_wait_timeout_cb);
-    lv_timer_create(rotation_timer_cb, ROTATION_TICK_MS, NULL);
+    rotation_timer = lv_timer_create(rotation_timer_cb, ROTATION_TICK_MS, NULL);
+    if (rotation_timer)
+    {
+        lv_timer_pause(rotation_timer);
+    }
     ESP_LOGI(TAG, "display: %dx%d, render mode %d, draw buf %u B, rotation via SH8601 MADCTL",
              (int)BSP_LCD_H_RES, (int)BSP_LCD_V_RES, (int)lv_display_get_render_mode(disp),
              (unsigned)lv_display_get_draw_buf_size(disp));

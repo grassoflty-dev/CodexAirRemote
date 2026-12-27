@@ -40,6 +40,7 @@ static bool available;
 static atomic_uint requested_buttons, mode_generation;
 static atomic_bool buttons_enabled;
 static QueueHandle_t button_events;
+static TaskHandle_t mouse_worker;
 
 static vec add(vec a, vec b) { return (vec){a.x+b.x, a.y+b.y, a.z+b.z}; }
 static vec scale(vec a, float s) { return (vec){a.x*s, a.y*s, a.z*s}; }
@@ -109,6 +110,18 @@ static void rotate_report_delta(int8_t *x, int8_t *y)
         break;
     default:
         break;
+    }
+}
+
+/* 空闲时等待按键或模式切换，定时检查 BLE 重连。待发的松键报告沿用原重试节奏。 */
+static void wait_for_mouse_input(bool connected, bool release_pending, int64_t retry_at)
+{
+    bool queued = atomic_load(&buttons_enabled) && uxQueueMessagesWaiting(button_events) != 0;
+    bool release_due = connected && release_pending && retry_at == 0;
+
+    if (!queued && !release_due)
+    {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));
     }
 }
 
@@ -204,6 +217,8 @@ static void mouse_task(void *unused)
                 sent_buttons = buttons;
                 xQueueReceive(button_events, &buttons, 0);
             }
+            wait_for_mouse_input(connected, release_pending, release_retry_at);
+            wake = xTaskGetTickCount();
             continue;
         }
 
@@ -340,7 +355,7 @@ esp_err_t mouse_init(void)
     /* 4 KiB was tight: the task carries sensor samples, float pose math and
  * logging; an overflow corrupts the neighbouring heap block (observed as a
  * Store access fault around leaving Gyro mode). */
-available = xTaskCreate(mouse_task, "air_mouse", 6144, NULL, 7, NULL) == pdPASS;
+    available = xTaskCreate(mouse_task, "air_mouse", 6144, NULL, 7, &mouse_worker) == pdPASS;
     if (!available) {
         vQueueDelete(button_events);
         button_events = NULL;
@@ -351,11 +366,15 @@ available = xTaskCreate(mouse_task, "air_mouse", 6144, NULL, 7, NULL) == pdPASS;
 
 esp_err_t mouse_start(void)
 {
-    if (!available) return ESP_ERR_INVALID_STATE;
+    if (!available)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
     atomic_store(&failed, false);
     atomic_store(&calibrated, false);
     atomic_fetch_add(&mode_generation, 1);
     atomic_store(&requested, true);
+    xTaskNotifyGive(mouse_worker);
     /* The whole gyro runtime holds the idle timer: calibration, mouse mode and
      * the pose math all count as "the board is in use", so the standby page
      * never appears in the middle of it. mouse_stop() releases it, and
@@ -372,6 +391,10 @@ void mouse_stop(void)
     atomic_store(&requested, false);
     atomic_store(&calibrated, false);
     atomic_store(&requested_buttons, 0);
+    if (mouse_worker)
+    {
+        xTaskNotifyGive(mouse_worker);
+    }
     if (atomic_exchange(&held, false)) app_busy_release(APP_BUSY_GYRO);
 }
 
@@ -382,6 +405,10 @@ void mouse_set_buttons_enabled(bool enabled)
     {
         atomic_store(&requested_buttons, 0);
         atomic_fetch_add(&mode_generation, 1);
+        if (mouse_worker)
+        {
+            xTaskNotifyGive(mouse_worker);
+        }
     }
 }
 
@@ -401,6 +428,10 @@ void mouse_button(uint8_t button, bool pressed)
         // Stop and release on overflow instead of losing a button-up event.
         atomic_store(&failed, true);
         mouse_stop();
+    }
+    else
+    {
+        xTaskNotifyGive(mouse_worker);
     }
 }
 bool mouse_calibrated(void) { return atomic_load(&calibrated); }

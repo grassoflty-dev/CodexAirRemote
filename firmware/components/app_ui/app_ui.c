@@ -18,6 +18,7 @@
 #include "settings_panel.h"
 #include "standby_glyphs.h"
 #include "thread_panel.h"
+#include "ui_palette.h"
 
 LV_FONT_DECLARE(ui_font_settings_zh_24);
 
@@ -452,43 +453,52 @@ static void standby_log_geometry(const char *when)
 static void update_standby_clock(bool force)
 {
     static uint32_t last_sample;
-    char text[8];
-    char seconds[8];
+    struct tm local;
+    char text[24];
+    char seconds[12];
     bool changed = false;
-    int second;
+    bool hidden;
 
-    if (!force && lv_tick_elaps(last_sample) < 1000) return;
-    last_sample = lv_tick_get();
-    rtc_board_time_text(text, sizeof(text));
-    second = rtc_board_second();
-    /* 时间无效时不要显示 00:00 这种假数据：大数字整行隐藏，秒行显示 "--"，
-     * 等宿主（插件）校时后自动恢复。 */
-    if (second < 0 || text[0] == '-') {
-        for (int i = 0; i < 5; i++) lv_obj_add_flag(standby_cell_img[i], LV_OBJ_FLAG_HIDDEN);
-        if (strcmp(lv_label_get_text(standby_sec_label), "--") != 0) {
-            lv_label_set_text(standby_sec_label, "--");
-            changed = true;
-        }
-        if (changed) {
-            ESP_LOGW(TAG, "standby: clock invalid, placeholder shown, touches=%u wakes=%u",
-                     touch_events, wake_events);
-        }
+    if (!force && lv_tick_elaps(last_sample) < 1000)
+    {
         return;
     }
-    for (int i = 0; i < 5; i++) lv_obj_remove_flag(standby_cell_img[i], LV_OBJ_FLAG_HIDDEN);
-    if (strlen(text) < 5) return;
-    for (int i = 0; i < 5; i++) {
-        if (standby_cell_char[i] != text[i]) {
-            if (!standby_set_glyph(i, text[i])) ESP_LOGE(TAG, "standby: glyph '%c' missing", text[i]);
+    last_sample = lv_tick_get();
+    hidden = lv_obj_has_flag(standby_cell_img[0], LV_OBJ_FLAG_HIDDEN);
+    if (!rtc_board_local_time(&local))
+    {
+        if (!hidden)
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                lv_obj_add_flag(standby_cell_img[i], LV_OBJ_FLAG_HIDDEN);
+            }
+            ESP_LOGW(TAG, "standby: clock invalid");
+        }
+        update_label(standby_sec_label, "--");
+
+        return;
+    }
+    snprintf(text, sizeof(text), "%02d:%02d", local.tm_hour, local.tm_min);
+    for (int i = 0; i < 5; i++)
+    {
+        if (hidden)
+        {
+            lv_obj_remove_flag(standby_cell_img[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        if (standby_cell_char[i] != text[i])
+        {
+            if (!standby_set_glyph(i, text[i]))
+            {
+                ESP_LOGE(TAG, "standby: glyph '%c' missing", text[i]);
+            }
             changed = true;
         }
     }
-    snprintf(seconds, sizeof(seconds), "%02d", second % 100);
-    if (strcmp(lv_label_get_text(standby_sec_label), seconds) != 0) {
-        lv_label_set_text(standby_sec_label, seconds);
-        changed = true;
-    }
-    if (changed) {
+    snprintf(seconds, sizeof(seconds), "%02d", local.tm_sec);
+    update_label(standby_sec_label, seconds);
+    if (changed || force || hidden)
+    {
         int layout_ok = standby_layout_ok();
 
         ESP_LOGI(TAG, "standby: clock %c%c:%c%c:%s, layout=%s, glyphs=%d, mask_fail=%u, "
@@ -512,15 +522,39 @@ static int page_covers(lv_obj_t *button)
     return lv_obj_hit_test(standby_page, &center) ? 1 : 0;
 }
 
+/* 切换页面时立即更新电量，平时只在读数变化时重绘。 */
+static void refresh_battery(bool force)
+{
+    uint32_t interval = standby_active ? 30000 : 10000;
+    char text[24];
+    int percent;
+
+    if (!force && lv_tick_elaps(last_battery_update) < interval)
+    {
+        return;
+    }
+    last_battery_update = lv_tick_get();
+    percent = battery_percent();
+    if (percent >= 0)
+    {
+        snprintf(text, sizeof(text), LV_SYMBOL_BATTERY_FULL " %d%%", percent);
+        update_label(battery_label, text);
+    }
+    else
+    {
+        update_label(battery_label, LV_SYMBOL_BATTERY_EMPTY " --");
+    }
+}
+
 static void enter_standby(void)
 {
     standby_active = true;
     lv_obj_move_to_index(standby_page, -1); /* keep it above hint_panel/status */
     lv_obj_set_hidden(standby_page, false);
-    /* 电量标签是主界面那一个控件，直接挂到待机页上：同一套文本、字体与边距，
-     * 数据仍由 render() 里同一个每秒刷新块更新。 */
+
     lv_obj_set_parent(battery_label, standby_page);
     lv_obj_align(battery_label, LV_ALIGN_TOP_RIGHT, STANDBY_BATTERY_X, STANDBY_BATTERY_Y);
+    refresh_battery(true);
     update_standby_clock(true);
     /* The page is opaque, topmost and clickable, so a wake tap lands on it.
      * The cover flags are the geometry proof for the hardware test. */
@@ -559,6 +593,7 @@ static void leave_standby(const char *why)
     lv_obj_set_hidden(standby_page, true);
     /* 电量标签挂回主屏幕原来的右上角位置（边距与主界面一致）。 */
     lv_obj_set_parent(battery_label, main_screen);
+    refresh_battery(true);
     lv_obj_align(battery_label, LV_ALIGN_TOP_RIGHT, STANDBY_BATTERY_X, STANDBY_BATTERY_Y);
     /* The backlight is not touched here: the standby page and the normal page
      * share ui_brightness, so waking only unhides the main page. */
@@ -694,23 +729,8 @@ static void render(lv_timer_t *timer)
     }
 #endif
 
-    /* 电量每秒刷新一次：主界面与待机页共用同一个控件（待机时该标签被挂到
-     * 待机页上，见 enter_standby），所以待机页没有自己的轮询定时器；待机页
-     * 只显示电量，不显示蓝牙图标。 */
-    if (lv_tick_elaps(last_battery_update) >= 1000) {
-        last_battery_update = lv_tick_get();
-        int percent = battery_percent();
-        if (percent >= 0) {
-            lv_label_set_text_fmt(battery_label, LV_SYMBOL_BATTERY_FULL " %d%%", percent);
-        } else {
-            update_label(battery_label, LV_SYMBOL_BATTERY_EMPTY " --");
-        }
-    }
+    refresh_battery(false);
 
-    /* One brightness for both pages: the user value from the settings panel
-     * (60 by default). apply_brightness() only writes when it really changed, so
-     * this is a cheap no-op per tick, and neither the standby page nor the idle
-     * countdown owns a level of its own anymore. */
     apply_brightness(ui_brightness);
 
     if (standby_active) {
@@ -732,26 +752,33 @@ static void render(lv_timer_t *timer)
         return;
     }
 
-    /* Date + time in the top-left corner. Sampling once per second keeps the
-     * I2C reads out of the 125 ms path, and update_label() only calls
-     * lv_label_set_text() when the text really changed. */
-    if (clock_dirty || lv_tick_elaps(last_clock_update) >= 1000) {
+    if (clock_dirty || lv_tick_elaps(last_clock_update) >= 1000)
+    {
+        struct tm local;
+        char date[40];
+        char time[24];
+
         clock_dirty = false;
         last_clock_update = lv_tick_get();
-        char date[16], time[8];
-        rtc_board_date_text(date, sizeof(date));
-        rtc_board_time_text(time, sizeof(time));
-        update_label(date_label, date);
-        update_label(clock_label, time);
+        if (rtc_board_local_time(&local))
+        {
+            snprintf(date, sizeof(date), "%04d/%02d/%02d", local.tm_year + 1900,
+                     local.tm_mon + 1, local.tm_mday);
+            snprintf(time, sizeof(time), "%02d:%02d", local.tm_hour, local.tm_min);
+            update_label(date_label, date);
+            update_label(clock_label, time);
+        }
+        else
+        {
+            update_label(date_label, "----/--/--");
+            update_label(clock_label, "--:--");
+        }
     }
 
-    /* BLE state moved from the removed text line into an icon next to the
-     * battery: bright when the host is connected, dim when it is not. */
     if (linked != icon_bt_linked || ble_ready != icon_bt_ready) {
         icon_bt_linked = linked;
         icon_bt_ready = ble_ready;
-        lv_obj_set_style_text_color(bt_label, linked && ble_ready ? lv_color_white() :
-                                                          lv_color_hex(0x55606e), 0);
+        lv_obj_set_style_text_color(bt_label, lv_color_hex(linked && ble_ready ? UI_CONNECTED : UI_OFFLINE), 0);
     }
 
     /* A failed zero-rate calibration stops the sensor task silently; report it
@@ -797,15 +824,15 @@ static void render(lv_timer_t *timer)
     lv_obj_set_state(b_button, LV_STATE_DISABLED, !mouse_controls);
 }
 
-static lv_obj_t *make_button(lv_obj_t *parent, int x, int y, uint32_t color)
+static lv_obj_t *make_button(lv_obj_t *parent, int x, int y, uint32_t background, uint32_t checked)
 {
     lv_obj_t *button = lv_button_create(parent);
     lv_obj_set_size(button, 150, 112);
     lv_obj_align(button, LV_ALIGN_TOP_LEFT, x, y);
     lv_obj_set_style_radius(button, 19, 0);
-    lv_obj_set_style_bg_color(button, lv_color_hex(0x182638), 0);
-    lv_obj_set_style_bg_color(button, lv_color_hex(color), LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(button, lv_color_hex(0x405777), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(button, lv_color_hex(background), 0);
+    lv_obj_set_style_bg_color(button, lv_color_hex(checked), LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(button, lv_color_hex(UI_PRESSED), LV_STATE_PRESSED);
     lv_obj_set_style_opa(button, LV_OPA_50, LV_STATE_DISABLED);
     lv_obj_set_style_shadow_width(button, 0, 0);
     return button;
@@ -816,7 +843,7 @@ static lv_obj_t *button_caption(lv_obj_t *button, const char *text)
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text(label, text);
     lv_obj_set_style_text_font(label, button == threads_button ? &lv_font_montserrat_20 : &ui_font_settings_zh_24, 0);
-    lv_obj_set_style_text_color(label, lv_color_white(), 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(UI_TEXT), 0);
     lv_obj_align(label, LV_ALIGN_BOTTOM_MID, 0, -12);
     return label;
 }
@@ -827,7 +854,7 @@ static void glyph_line(lv_obj_t *glyph, const lv_point_precise_t *points, uint32
     lv_obj_set_clickable(line, false);
     lv_line_set_points(line, points, count);
     lv_obj_set_pos(line, 0, 0);
-    lv_obj_set_style_line_color(line, lv_color_white(), 0);
+    lv_obj_set_style_line_color(line, lv_color_hex(UI_TEXT), 0);
     lv_obj_set_style_line_width(line, 3, 0);
     lv_obj_set_style_line_rounded(line, true, 0);
 }
@@ -861,7 +888,7 @@ static void mode_icon(lv_obj_t *button, bool threads)
         lv_obj_set_size(shape, 34, 34);
         lv_obj_center(shape);
         lv_obj_set_style_border_width(shape, 3, 0);
-        lv_obj_set_style_border_color(shape, lv_color_white(), 0);
+        lv_obj_set_style_border_color(shape, lv_color_hex(UI_TEXT), 0);
         static const lv_point_precise_t horizontal[] = {{3, 23}, {45, 23}};
         static const lv_point_precise_t vertical[] = {{24, 2}, {24, 44}};
         glyph_line(glyph, horizontal, 2);
@@ -874,7 +901,7 @@ static void letter_icon(lv_obj_t *button, const char *letter)
     lv_obj_t *label = lv_label_create(button);
     lv_label_set_text(label, letter);
     lv_obj_set_style_text_font(label, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(label, lv_color_white(), 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(UI_TEXT), 0);
     lv_obj_align(label, LV_ALIGN_TOP_MID, 0, 16);
 }
 
@@ -942,20 +969,20 @@ bool app_ui_init(lv_display_t *display)
     font_draw_buffers_to_heap();
     lv_obj_t *screen = lv_display_get_screen_active(display);
     main_screen = screen;
-    lv_obj_set_style_bg_color(screen, lv_color_hex(0x0b121d), 0);
-    lv_obj_set_style_text_color(screen, lv_color_hex(0xc2cedb), 0);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(UI_BG), 0);
+    lv_obj_set_style_text_color(screen, lv_color_hex(UI_TEXT), 0);
     /* Top-left: date over a large clock, both fed by rtc_board in render().
      * Montserrat line heights are 30 px at size 28 and 52 px at size 48, so the
      * two lines with a 4 px gap end at y = 102, clear of the button grid. */
     date_label = lv_label_create(screen);
     lv_label_set_text(date_label, "----/--/--");
     lv_obj_set_style_text_font(date_label, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(date_label, lv_color_hex(0x8fa3b8), 0);
+    lv_obj_set_style_text_color(date_label, lv_color_hex(UI_MUTED), 0);
     lv_obj_align(date_label, LV_ALIGN_TOP_LEFT, 24, 16);
     clock_label = lv_label_create(screen);
     lv_label_set_text(clock_label, "--:--");
     lv_obj_set_style_text_font(clock_label, &lv_font_montserrat_48, 0);
-    lv_obj_set_style_text_color(clock_label, lv_color_white(), 0);
+    lv_obj_set_style_text_color(clock_label, lv_color_hex(UI_TEXT), 0);
     lv_obj_align(clock_label, LV_ALIGN_TOP_LEFT, 24, 50);
 
     /* Top-right cluster: BLE state icon to the left of the battery readout.
@@ -969,15 +996,15 @@ bool app_ui_init(lv_display_t *display)
     bt_label = lv_label_create(screen);
     lv_label_set_text(bt_label, LV_SYMBOL_BLUETOOTH);
     lv_obj_set_style_text_font(bt_label, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(bt_label, lv_color_hex(0x55606e), 0);
+    lv_obj_set_style_text_color(bt_label, lv_color_hex(UI_OFFLINE), 0);
     lv_obj_align_to(bt_label, battery_label, LV_ALIGN_OUT_LEFT_MID, -8, 0);
 
-    threads_button = make_button(screen, 24, 168, 0x844351);
-    gyro_button = make_button(screen, 266, 168, 0x266e84);
+    threads_button = make_button(screen, 24, 168, UI_CODEX, UI_SELECTED);
+    gyro_button = make_button(screen, 266, 168, UI_MOUSE, UI_ACTIVE);
     lv_obj_set_size(threads_button, 190, 172);
     lv_obj_set_size(gyro_button, 190, 172);
-    a_button = make_button(screen, 42, 300, 0x266e84);
-    b_button = make_button(screen, 288, 300, 0x844351);
+    a_button = make_button(screen, 42, 300, UI_SURFACE, UI_ACTIVE);
+    b_button = make_button(screen, 288, 300, UI_SURFACE, UI_CANCEL);
     mode_icon(threads_button, true);
     mode_icon(gyro_button, false);
     button_caption(threads_button, "Codex");
@@ -1014,7 +1041,7 @@ bool app_ui_init(lv_display_t *display)
     hint_panel = lv_obj_create(screen);
     lv_obj_set_size(hint_panel, 300, 120);
     lv_obj_center(hint_panel);
-    lv_obj_set_style_bg_color(hint_panel, lv_color_hex(0x101a26), 0);
+    lv_obj_set_style_bg_color(hint_panel, lv_color_hex(UI_SURFACE), 0);
     lv_obj_set_style_bg_opa(hint_panel, LV_OPA_80, 0);
     lv_obj_set_style_radius(hint_panel, 18, 0);
     lv_obj_set_style_border_width(hint_panel, 0, 0);
@@ -1027,7 +1054,7 @@ bool app_ui_init(lv_display_t *display)
     lv_label_set_long_mode(hint_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(hint_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(hint_label, &ui_font_settings_zh_24, 0);
-    lv_obj_set_style_text_color(hint_label, lv_color_white(), 0);
+    lv_obj_set_style_text_color(hint_label, lv_color_hex(UI_TEXT), 0);
     lv_obj_center(hint_label);
     lv_obj_set_hidden(hint_panel, true);
 
@@ -1065,7 +1092,7 @@ bool app_ui_init(lv_display_t *display)
     lv_obj_set_clickable(standby_row, false);
     for (int i = 0; i < 5; i++) {
         standby_cell_img[i] = lv_image_create(standby_row);
-        lv_obj_set_style_image_recolor(standby_cell_img[i], lv_color_white(), 0);
+        lv_obj_set_style_image_recolor(standby_cell_img[i], lv_color_hex(UI_CLOCK), 0);
         lv_obj_set_style_image_recolor_opa(standby_cell_img[i], LV_OPA_COVER, 0);
         standby_set_glyph(i, standby_cell_char[i]);
     }
@@ -1073,7 +1100,7 @@ bool app_ui_init(lv_display_t *display)
     standby_sec_label = lv_label_create(standby_page);
     lv_label_set_text(standby_sec_label, "00");
     lv_obj_set_style_text_font(standby_sec_label, &lv_font_montserrat_48, 0);
-    lv_obj_set_style_text_color(standby_sec_label, lv_color_white(), 0);
+    lv_obj_set_style_text_color(standby_sec_label, lv_color_hex(UI_SECONDS), 0);
     lv_obj_align(standby_sec_label, LV_ALIGN_TOP_MID, 0, block_top + row_h + STANDBY_SEC_GAP);
     /* 右上角电量：直接把主界面那个电量标签挂到待机页上（同一个控件、同一套
      * AXP2101 读数与图标刷新、同一边距），本页没有自己的轮询定时器；
@@ -1109,6 +1136,7 @@ bool app_ui_init(lv_display_t *display)
     lv_obj_set_hidden(standby_page, true);
     ESP_LOGI(TAG, "standby: boot into main UI, idle timer starts now (brightness %d)",
              ui_brightness);
+    refresh_battery(true);
     lv_timer_create(render, 125, NULL);
     render(NULL);
     /* 侧边第三键（KEY，GPIO10）：短按/长按都只回调一次，回调里只置请求位，

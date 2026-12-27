@@ -1,4 +1,5 @@
 #include "thread_panel.h"
+#include "ui_palette.h"
 #include "app_ui.h"
 #include "ble_mouse.h"
 #include "thread_link.h"
@@ -320,7 +321,7 @@ static lv_obj_t *label(const char *text, int x)
     lv_obj_t *item = lv_label_create(overlay);
 
     lv_label_set_text_static(item, text);
-    lv_obj_set_style_text_color(item, lv_color_white(), 0);
+    lv_obj_set_style_text_color(item, lv_color_hex(UI_TEXT), 0);
     lv_obj_set_style_text_font(item, x ? &lv_font_montserrat_20 : &ui_font_settings_zh_24, 0);
     lv_obj_align(item, LV_ALIGN_TOP_MID, x, 24);
     lv_obj_set_clickable(item, false);
@@ -340,7 +341,7 @@ bool thread_panel_show(lv_obj_t *screen)
     overlay = lv_obj_create(screen);
     lv_obj_remove_style_all(overlay);
     lv_obj_set_size(overlay, 480, 480);
-    lv_obj_set_style_bg_color(overlay, lv_color_hex(0x0b121d), 0);
+    lv_obj_set_style_bg_color(overlay, lv_color_hex(UI_BG), 0);
     lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(overlay, false);
     lv_obj_set_clickable(overlay, true);
@@ -355,8 +356,8 @@ bool thread_panel_show(lv_obj_t *screen)
         lv_obj_set_style_text_font(titles[i], &title_font, 0);
         lv_obj_set_style_bg_opa(titles[i], LV_OPA_COVER, 0);
         lv_obj_set_style_pad_all(titles[i], 16, 0);
-        lv_obj_set_style_text_color(titles[i], lv_color_hex(i == 1 ? 0xffffff : 0x9aafc6), 0);
-        lv_obj_set_style_bg_color(titles[i], lv_color_hex(i == 1 ? 0x266e84 : 0x182638), 0);
+        lv_obj_set_style_text_color(titles[i], lv_color_hex(i == 1 ? UI_TEXT : UI_MUTED), 0);
+        lv_obj_set_style_bg_color(titles[i], lv_color_hex(i == 1 ? UI_SELECTED : UI_SURFACE), 0);
         lv_obj_align(titles[i], LV_ALIGN_TOP_MID, 0, ROW_TOP + i * ROW_HEIGHT);
     }
     for (int i = 0; i < 2; i++)
@@ -367,7 +368,7 @@ bool thread_panel_show(lv_obj_t *screen)
         lv_obj_set_style_text_align(scroll_buttons[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_pad_top(scroll_buttons[i], (SCROLL_HEIGHT - 28) / 2, 0);
         lv_obj_set_style_bg_opa(scroll_buttons[i], LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(scroll_buttons[i], lv_color_hex(0x21394d), 0);
+        lv_obj_set_style_bg_color(scroll_buttons[i], lv_color_hex(UI_SURFACE), 0);
         lv_obj_align(scroll_buttons[i], LV_ALIGN_TOP_MID, i ? SCROLL_OFFSET : -SCROLL_OFFSET, SCROLL_TOP);
         lv_obj_set_hidden(scroll_buttons[i], true);
         buttons[i] = label(i ? "取消" : "语音输入", 0);
@@ -375,15 +376,15 @@ bool thread_panel_show(lv_obj_t *screen)
         lv_obj_set_style_text_align(buttons[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_pad_top(buttons[i], (VOICE_HEIGHT - 24) / 2, 0);
         lv_obj_set_style_bg_opa(buttons[i], LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(buttons[i], lv_color_hex(i ? 0x844351 : 0x266e84), 0);
+        lv_obj_set_style_bg_color(buttons[i], lv_color_hex(i ? UI_CANCEL : UI_ACTIVE), 0);
         lv_obj_align(buttons[i], LV_ALIGN_TOP_MID, i ? 108 : -108, VOICE_TOP);
         lv_obj_set_hidden(buttons[i], true);
     }
     meter = lv_bar_create(overlay);
     lv_obj_set_size(meter, 260, 10);
     lv_obj_align(meter, LV_ALIGN_TOP_MID, 0, 238);
-    lv_obj_set_style_bg_color(meter, lv_color_hex(0x283849), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(meter, lv_color_hex(0x45d6c4), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(meter, lv_color_hex(UI_PRESSED), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(meter, lv_color_hex(UI_CONNECTED), LV_PART_INDICATOR);
     lv_obj_set_clickable(meter, false);
     lv_obj_set_hidden(meter, true);
     detail = false;
