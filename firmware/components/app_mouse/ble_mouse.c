@@ -658,12 +658,43 @@ void ble_mouse_sample_rssi(void)
     }
 }
 
+/* 录音前检查当前连接。仅在间隔偏长或存在从机延迟时请求低延迟参数。 */
+void ble_mouse_prepare_audio(void)
+{
+    esp_gap_conn_params_t current;
+    esp_ble_conn_update_params_t preferred = {0};
+
+    if (!ble_mouse_connected() || !s_remote_known ||
+        esp_ble_get_current_conn_params(s_remote_bda, &current) != ESP_OK)
+    {
+        return;
+    }
+    if (current.interval > ESP_BLE_GAP_CONN_ITVL_MS(20) || current.latency)
+    {
+        memcpy(preferred.bda, s_remote_bda, sizeof(preferred.bda));
+        preferred.min_int = ESP_BLE_GAP_CONN_ITVL_MS(15);
+        preferred.max_int = ESP_BLE_GAP_CONN_ITVL_MS(20);
+        preferred.latency = 0;
+        preferred.timeout = current.timeout;
+        esp_ble_gap_update_conn_params(&preferred);
+    }
+}
+
 void ble_mouse_link_stats(int8_t *rssi, uint16_t *interval, uint16_t *latency)
 {
+    esp_gap_conn_params_t current;
+
     *rssi = atomic_load(&s_rssi);
     *interval = atomic_load(&s_interval);
     *latency = atomic_load(&s_latency);
+    if (ble_mouse_connected() && s_remote_known &&
+        esp_ble_get_current_conn_params(s_remote_bda, &current) == ESP_OK)
+    {
+        *interval = current.interval;
+        *latency = current.latency;
+    }
 }
+
 unsigned ble_mouse_generation(void) { return atomic_load(&generation); }
 bool ble_mouse_reports_ready(void) { return atomic_load(&reports_ready); }
 

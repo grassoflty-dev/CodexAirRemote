@@ -374,7 +374,7 @@ function Receive-Audio($buffer)
         {
             Read-BoardDiagnostics $reader
 
-            return $false
+            return [bool]$recording
         }
         if ($reader.UnconsumedBufferLength -ne 168)
         {
@@ -390,6 +390,10 @@ function Receive-Audio($buffer)
         $recording.lastAudio.Restart()
         if ($recording.ended -or $number -ne $recording.next -or $number -gt 3000 -or $samples -notin 0, 320)
         {
+            if (!$recording.invalid)
+            {
+                Write-BridgeTrace '帧序异常' "预期=$($recording.next) 收到=$number 样本数=$samples"
+            }
             $recording.invalid = $true
             return $true
         }
@@ -982,6 +986,10 @@ function Connect-Board
             {
                 $script:bridgeStage = if ($recording) { '接收录音' } else { '等待通知' }
                 $wait = if ($recording) { 250 } else { 1000 }
+                if ($recording -and (Test-Stop))
+                {
+                    return
+                }
                 $audio = Read-AudioNotification $subscription.queue $wait
                 if (!$audio -and $recording -and !$recording.ended -and $recording.lastAudio.ElapsedMilliseconds -ge 5000)
                 {
@@ -1004,6 +1012,9 @@ function Connect-Board
         }
         if ($recording -and !$recording.ended -and !(Test-Stop))
         {
+            $gapMs = $recording.lastAudio.ElapsedMilliseconds
+
+            Write-BridgeTrace '录音中断' "收到 $($recording.next) 帧，距最后一帧 $gapMs ms，丢帧=$($recording.invalid)"
             Set-VoiceError '蓝牙连接中断，录音已停止，请重新录音。'
         }
         Clear-Recording

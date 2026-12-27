@@ -14,8 +14,10 @@ enum
 {
     SAMPLES = 320,
     MAX_FRAMES = 3000,
-    AUDIO_QUEUE_FRAMES = 16,
-    AUDIO_RETRY_MS = 320,
+    AUDIO_QUEUE_FRAMES = 24,
+    AUDIO_RETRY_MS = 480,
+    AUDIO_REPORT_FRAMES = 100,
+    AUDIO_PROGRESS = 10,
     AUDIO_RETRY_DELAY_MS = 4
 };
 
@@ -37,7 +39,7 @@ static QueueHandle_t audio_queue;
 static uint16_t retries;
 static uint16_t longest_wait;
 static uint16_t frames_sent;
-static uint8_t queue_peak;
+static atomic_uchar queue_peak;
 static uint8_t error_mask;
 
 typedef struct
@@ -69,13 +71,13 @@ void thread_mic_diagnostics(uint8_t phase, uint8_t reason)
     powered = board_power_snapshot(&report.system_mv, &report.battery_mv);
     report.power = (powered ? 1 : 0) | (usb_serial_jtag_is_connected() ? 2 : 0);
     ble_mouse_link_stats(&report.rssi, &report.interval, &report.latency);
-    if (phase == THREAD_START)
+    if (phase == THREAD_START || phase == AUDIO_PROGRESS)
     {
         ble_mouse_sample_rssi();
     }
-    else if (!atomic_load(&running))
+    if (phase == AUDIO_PROGRESS || (phase != THREAD_START && !atomic_load(&running)))
     {
-        report.peak = queue_peak;
+        report.peak = atomic_load(&queue_peak);
         report.retries = retries;
         report.wait_ms = longest_wait;
         report.frames = frames_sent;
@@ -218,6 +220,10 @@ static void transmit(void *arg)
             else if (packet.samples)
             {
                 frames_sent++;
+                if (frames_sent % AUDIO_REPORT_FRAMES == 0)
+                {
+                    thread_mic_diagnostics(AUDIO_PROGRESS, THREAD_MIC_OK);
+                }
             }
         }
         if (!packet.samples)
@@ -283,13 +289,13 @@ static void capture(void *arg)
         if (xQueueSend(audio_queue, &packet, 0) != pdTRUE)
         {
             outcome = THREAD_MIC_BLE_BUSY;
-            queue_peak = AUDIO_QUEUE_FRAMES;
+            atomic_store(&queue_peak, AUDIO_QUEUE_FRAMES);
             break;
         }
         depth = uxQueueMessagesWaiting(audio_queue);
-        if (depth > queue_peak)
+        if (depth > atomic_load(&queue_peak))
         {
-            queue_peak = depth;
+            atomic_store(&queue_peak, depth);
         }
         packet.sequence++;
     }
@@ -329,11 +335,12 @@ bool thread_mic_start(uint32_t id)
     {
         return false;
     }
+    ble_mouse_prepare_audio();
     recording_id = id;
     retries = 0;
     longest_wait = 0;
     frames_sent = 0;
-    queue_peak = 0;
+    atomic_store(&queue_peak, 0);
     error_mask = 0;
     atomic_store(&level, 0);
     atomic_store(&result, THREAD_MIC_OK);

@@ -1,14 +1,14 @@
 # Codex Air Remote 设备面板
 
-适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.13 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.7 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
+适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.14 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.8 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
 
 ## 使用
 
-固件 1.4.7 和插件 1.5.13 支持会话列表分片压缩。仅当压缩能减少分片数时才使用。旧固件仍按原格式收取数据。
+固件 1.4.8 和插件 1.5.14 在录音时每 100 帧记录一次板端诊断（阶段 10），断开时记录电脑收到的帧数和最后一帧的时间差。会话列表支持分片压缩。仅当压缩能减少分片数时才使用。旧固件仍按原格式收取数据。
 
-固件 1.4.7 和插件 1.5.13 配合使用。录音边采集边通过蓝牙传输，板上使用 16 帧 RAM 队列缓冲短时拥塞。会话列表单行变化时只回传该行，切页时停止旧请求。发送时显示上传录音、桌面语音输入和正在确认发送。若提示请查看电脑确认，先核对目标会话。
+固件 1.4.8 和插件 1.5.14 配合使用。录音边采集边通过蓝牙传输，板上使用 24 帧 RAM 队列缓冲短时拥塞。会话列表单行变化时只回传该行，切页时停止旧请求。发送时显示上传录音、桌面语音输入和正在确认发送。若提示请查看电脑确认，先核对目标会话。
 
-蓝牙桥接自动重连。辅助程序将最近 64 条连接与语音操作记录（时间、阶段、耗时和错误码）写入 `%LOCALAPPDATA%\CodexAirRemote\bridge-status.txt`。录音中断后请重新录音。固件 1.4.7 的录音诊断通过 BLE 发送，拔掉 USB 后仍可观察供电、系统和电池电压、信号强度、连接间隔、队列深度和重试次数。阶段 4 为开始，5 为发送，6 为取消。电压为采样值，0 表示无有效读数。错误位 1 表示拥塞，2 表示发送失败，4 表示内存不足。发送时如果结束帧仍在传输，桥接最多等待 1.5 秒，校验完整后才提交听写。
+蓝牙桥接自动重连。辅助程序将最近 64 条连接与语音操作记录（时间、阶段、耗时和错误码）写入 `%LOCALAPPDATA%\CodexAirRemote\bridge-status.txt`。录音中断后请重新录音。固件 1.4.8 的录音诊断通过 BLE 发送，拔掉 USB 后仍可观察供电、系统和电池电压、信号强度、连接间隔、队列深度和重试次数。阶段 4 为开始，5 为发送，6 为取消。电压为采样值，0 表示无有效读数。错误位 1 表示拥塞，2 表示发送失败，4 表示内存不足。发送时如果结束帧仍在传输，桥接最多等待 1.5 秒，校验完整后才提交听写。
 
 1. 在 Codex 桌面版“插件”中添加 Git 插件源 `https://github.com/grassoflty-dev/CodexAirRemote.git`。选中 Air Remote，安装 Codex Air Remote。已打开本仓库时可直接使用项目插件源。
 2. Codex 加载插件服务后，单击 Windows 通知区域的绿色 Air Remote 图标。若未看到图标，请展开隐藏图标。首次安装后仍未出现时，重新启动 Codex 桌面版。
@@ -46,7 +46,7 @@
 在仓库根目录使用 ESP-IDF 5.5.5 构建，并运行以下命令。发布时保留完整插件目录及 `host/runtime`，并附上仓库的 `.agents/plugins/marketplace.json`。运行时目录由打包脚本生成并随 Git 仓库分发。安装时无需执行构建或打包脚本。
 
 ```powershell
-idf.py -C firmware "-DPROJECT_VER=1.4.7" build
+idf.py -C firmware "-DPROJECT_VER=1.4.8" build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremote\pack.ps1
 ```
 
@@ -54,6 +54,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremot
 
 ## 内置文件
 
-- 固件版本为 `1.4.7`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
+- 固件版本为 `1.4.8`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
 - `host/runtime/manifest.json` 记录每个运行文件的 SHA-256。Git 保留原始字节，确保跨电脑校验一致。
 - 烧录工具采用乐鑫发布的 [Windows x64 esptool 5.4.0](https://github.com/espressif/esptool/releases/tag/v5.4.0)，[源码](https://github.com/espressif/esptool/tree/v5.4.0)和[许可证](host/runtime/LICENSE)可查阅。
