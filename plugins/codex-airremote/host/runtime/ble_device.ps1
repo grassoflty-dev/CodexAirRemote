@@ -1,7 +1,7 @@
 ﻿# Windows PowerShell 5.1 通过 WinRT 枚举已配对设备，并按 USB 返回的地址查找首次配对目标。
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
-function Wait-Result($operation, [type] $type, [int] $timeout = 10000)
+function Wait-Result($operation, [type] $type, [int] $timeout = 10000, $device = $null)
 {
     $method = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
         $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 2 -and
@@ -13,10 +13,21 @@ function Wait-Result($operation, [type] $type, [int] $timeout = 10000)
     try
     {
         $task = $method.MakeGenericMethod($type).Invoke($null, @($operation, $cancel.Token))
-        if (!$task.Wait($timeout))
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $wait = if ($device) { 250 } else { $timeout }
+
+        while (!$task.Wait($wait))
         {
-            $cancel.Cancel()
-            throw '蓝牙操作超时，请确认开发板已开机并在附近。'
+            if ($device -and $device.ConnectionStatus -ne 'Connected')
+            {
+                $cancel.Cancel()
+                throw '蓝牙链路已断开。'
+            }
+            if ($timer.ElapsedMilliseconds -ge $timeout)
+            {
+                $cancel.Cancel()
+                throw '蓝牙操作超时，请确认开发板已开机并在附近。'
+            }
         }
 
         return $task.Result

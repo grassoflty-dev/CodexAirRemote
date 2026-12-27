@@ -1,8 +1,10 @@
 # Codex Air Remote 设备面板
 
-适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.7 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.3 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
+适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.8 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.3 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
 
 ## 使用
+
+蓝牙桥接自动重连。辅助程序将最近 64 条连接与语音操作记录（时间、阶段、耗时和错误码）写入 `%LOCALAPPDATA%\CodexAirRemote\bridge-status.txt`。录音中断后请重新录音。
 
 1. 在 Codex 桌面版“插件”中添加 Git 插件源 `https://github.com/grassoflty-dev/CodexAirRemote.git`。选中 Air Remote，安装 Codex Air Remote。已打开本仓库时可直接使用项目插件源。
 2. Codex 加载插件服务后，单击 Windows 通知区域的绿色 Air Remote 图标。若未看到图标，请展开隐藏图标。首次安装后仍未出现时，重新启动 Codex 桌面版。

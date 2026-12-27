@@ -27,6 +27,32 @@ $owner = $null
 $ownsBridge = $false
 $voiceErrorPath = Join-Path $env:LOCALAPPDATA 'CodexAirRemote\voice-error.txt'
 
+# 仅保留最近 64 个操作阶段，不记录会话标题、音频或设备标识。
+function Write-BridgeTrace([string] $stage, [string] $detail)
+{
+    $path = Join-Path $env:LOCALAPPDATA 'CodexAirRemote\bridge-status.txt'
+    $entry = '{0:yyyy-MM-dd HH:mm:ss.fff} {1} {2}' -f (Get-Date), $stage, $detail
+    $previous = @()
+
+    if (!$PanelService)
+    {
+        return
+    }
+    try
+    {
+        $null = [IO.Directory]::CreateDirectory((Split-Path $path))
+        if ([IO.File]::Exists($path))
+        {
+            $previous = @([IO.File]::ReadAllLines($path) | Select-Object -Last 63)
+        }
+        [IO.File]::WriteAllLines($path, ($previous + $entry), $utf8)
+    }
+    catch
+    {
+        Write-Warning '无法保存蓝牙桥接状态。'
+    }
+}
+
 function Set-VoiceError([string] $message)
 {
     if (!$PanelService)
@@ -326,6 +352,7 @@ function Receive-Audio($buffer)
         {
             return $true
         }
+        $recording.lastAudio.Restart()
         if ($recording.ended -or $number -ne $recording.next -or $number -gt 3000 -or $samples -notin 0, 320)
         {
             $recording.invalid = $true
@@ -352,6 +379,7 @@ function Send-Question($item)
 {
     if (!$recording.ended -or $recording.invalid -or $recording.next -lt 5)
     {
+        Write-BridgeTrace '录音不完整' "帧数=$($recording.next) 结束=$($recording.ended) 丢帧=$($recording.invalid)"
         throw '录音不完整，请靠近电脑，重新录制至少一秒。'
     }
     try
@@ -372,7 +400,11 @@ function Send-Question($item)
         throw '会话标题为空或重复，无法确认目标。'
     }
     $previous = Get-LatestTurn $item.id
+    $script:bridgeStage = '桌面听写'
+    Write-BridgeTrace $bridgeStage "开始播放 $($recording.next) 帧"
     Invoke-DesktopDictation $current.name $pcm
+    $script:bridgeStage = '等待桌面发送确认'
+    Write-BridgeTrace $bridgeStage '已提交'
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     do
     {
@@ -384,6 +416,7 @@ function Send-Question($item)
         }
     } while ($deadline.ElapsedMilliseconds -lt 12000)
 
+    Write-BridgeTrace $bridgeStage '12 秒内未确认'
     Set-VoiceError '未确认消息是否发送成功。请先检查桌面会话，避免重复发送。'
 
     return $false
@@ -474,6 +507,7 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
         $script:recording = @{
             id = $id; threadId = $item.id; data = [IO.MemoryStream]::new()
             next = 0; invalid = $false; ended = $false
+            lastAudio = [Diagnostics.Stopwatch]::StartNew()
         }
         $reply.flags = 16
     }
@@ -502,7 +536,7 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
     return $reply
 }
 
-function Write-Reply($characteristic, [uint32] $id, $reply)
+function Write-Reply($characteristic, [uint32] $id, $reply, $device)
 {
     $length = $reply.data.Length
     if ($length -notin 0, 2400, 7200)
@@ -534,9 +568,10 @@ function Write-Reply($characteristic, [uint32] $id, $reply)
                 $writer.WriteBytes($reply.data[$offset..($offset + $size - 1)])
             }
             $operation = $method.Invoke($characteristic, @($writer.DetachBuffer(), $option))
-            $result = Wait-Result $operation ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
+            $result = Wait-Result $operation ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]) -device $device
             if ($result -ne 'Success')
             {
+                $script:bridgeStage = "蓝牙写入 $result"
                 throw 'BLE write failed'
             }
         }
@@ -567,12 +602,14 @@ function Register-Notifications($characteristic)
 
 function Connect-Board
 {
+    $script:bridgeStage = '查找设备'
     $board = Get-Board
     $device = Wait-Result ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($board.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
     $service = $null
     $subscription = $null
     try
     {
+        $script:bridgeStage = '发现会话服务'
         $result = Wait-Result ($device.GetGattServicesForUuidAsync($serviceId, 'Uncached')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
         if ($result.Status -ne 'Success' -or !$result.Services.Count)
         {
@@ -585,6 +622,7 @@ function Connect-Board
         {
             throw 'Codex characteristic unavailable'
         }
+        $script:bridgeStage = '订阅通知'
         $subscription = Register-Notifications $characteristic
         $result = Wait-Result ($characteristic.WriteClientCharacteristicConfigurationDescriptorAsync('Notify')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
         if ($result -ne 'Success')
@@ -597,9 +635,15 @@ function Connect-Board
             {
                 return
             }
-            $result = Wait-Result ($characteristic.ReadValueAsync('Uncached')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime])
+            $script:bridgeStage = '读取请求'
+            if ($device.ConnectionStatus -ne 'Connected')
+            {
+                throw '蓝牙链路已断开。'
+            }
+            $result = Wait-Result ($characteristic.ReadValueAsync('Uncached')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]) -device $device
             if ($result.Status -ne 'Success')
             {
+                $script:bridgeStage = "蓝牙读取 $($result.Status)"
                 throw 'BLE read failed'
             }
             $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod("FromBuffer").Invoke($null, @($result.Value))
@@ -622,6 +666,7 @@ function Connect-Board
             if ($connected -and !$connected.WaitOne(0))
             {
                 $null = $connected.Set()
+                Write-BridgeTrace '蓝牙已连接' "MTU=$($characteristic.Service.Session.MaxPduSize)"
                 Write-Host 'Codex Air Remote connected'
             }
             if ($Probe)
@@ -629,15 +674,27 @@ function Connect-Board
                 Write-Host 'Encrypted characteristic readable'
                 return
             }
+            # 仅在开发板确认请求已清空后解除去重，避免重连时重复发送。
+            if (!$command)
+            {
+                $script:lastRequest = $null
+            }
             if ($command -and $id -ne $lastRequest)
             {
                 $script:lastRequest = $id
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                $script:bridgeStage = "处理请求 $command"
+                if ($command -in 4, 5, 6)
+                {
+                    Write-BridgeTrace $bridgeStage '开始'
+                }
                 try
                 {
                     $reply = Invoke-Control $command $index $id $direction
                 }
                 catch
                 {
+                    Write-BridgeTrace $bridgeStage $_.Exception.GetBaseException().GetType().Name
                     Write-Warning $_.Exception.Message
                     if ($command -in 4, 5)
                     {
@@ -645,21 +702,33 @@ function Connect-Board
                     }
                     $reply = @{flags = 4; data = [byte[]]::new(0)}
                 }
-                Write-Reply $characteristic $id $reply
+                $script:bridgeStage = "回复请求 $command"
+                Write-Reply $characteristic $id $reply $device
+                if ($command -in 4, 5, 6 -or $timer.ElapsedMilliseconds -ge 5000)
+                {
+                    Write-BridgeTrace $bridgeStage "完成 $($timer.ElapsedMilliseconds) ms 标志=$($reply.flags)"
+                }
             }
             do
             {
                 $event = $null
                 $audio = $false
-                $wait = if ($recording) { 5000 } else { 1000 }
+                $script:bridgeStage = if ($recording) { '接收录音' } else { '等待通知' }
+                $wait = if ($recording) { 250 } else { 1000 }
                 if ($subscription.queue.TryTake([ref]$event, $wait))
                 {
                     $buffer = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattValueChangedEventArgs].GetProperty('CharacteristicValue').GetValue($event)
                     $audio = Receive-Audio $buffer
                 }
-                elseif ($recording -and !$recording.ended)
+                elseif ($recording -and !$recording.ended -and $recording.lastAudio.ElapsedMilliseconds -ge 5000)
                 {
+                    Write-BridgeTrace $bridgeStage "音频超时 已接收 $($recording.next) 帧"
+                    Set-VoiceError '录音中断，5 秒内未收到音频，请重新录音。'
                     Clear-Recording
+                }
+                if ($device.ConnectionStatus -ne 'Connected')
+                {
+                    throw '蓝牙链路已断开。'
                 }
             } while ($audio)
         }
@@ -669,6 +738,10 @@ function Connect-Board
         if ($connected)
         {
             $null = $connected.Reset()
+        }
+        if ($recording -and !$recording.ended -and !(Test-Stop))
+        {
+            Set-VoiceError '蓝牙连接中断，录音已停止，请重新录音。'
         }
         Clear-Recording
         if ($subscription)
@@ -750,8 +823,14 @@ try
         }
         catch
         {
+            $reason = $_.Exception.GetBaseException()
+            $detail = '断开 {0} 0x{1:X8}' -f $reason.GetType().Name, $reason.HResult
+            Write-BridgeTrace $bridgeStage $detail
             Write-Warning $_.Exception.Message
-            Start-Sleep -Seconds 4
+            if ($stopSignal.WaitOne(1000))
+            {
+                break
+            }
         }
     }
 }
