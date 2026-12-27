@@ -21,7 +21,7 @@ static const uint16_t primary = ESP_GATT_UUID_PRI_SERVICE;
 static const uint16_t declaration = ESP_GATT_UUID_CHAR_DECLARE;
 static const uint16_t ccc = ESP_GATT_UUID_CHAR_CLIENT_CONFIG;
 static const uint8_t properties = ESP_GATT_CHAR_PROP_BIT_READ | ESP_GATT_CHAR_PROP_BIT_WRITE |
-                                  ESP_GATT_CHAR_PROP_BIT_NOTIFY;
+                                  ESP_GATT_CHAR_PROP_BIT_NOTIFY | ESP_GATT_CHAR_PROP_BIT_WRITE_NR;
 static const uint8_t service_uuid[] = {0x02, 0x00, 0x00, 0x00, 0xd0, 0x7c, 0x24, 0x96,
                                        0xb8, 0x41, 0x33, 0x48, 0xf4, 0x9b, 0x8c, 0x86};
 static const uint8_t value_uuid[] = {0x02, 0x00, 0x00, 0x00, 0xd0, 0x7c, 0x24, 0x96,
@@ -51,8 +51,14 @@ static SemaphoreHandle_t lock;
 static thread_request_t request;
 static thread_page_t incoming;
 static uint16_t received;
+static uint16_t cached_index;
+static uint8_t cached_step;
+static uint8_t cached_flags;
 static bool complete;
 static uint8_t progress;
+static uint32_t audio_id;
+static uint16_t confirmed;
+static bool audio_active;
 
 _Static_assert(sizeof(thread_request_t) == 8, "request layout");
 
@@ -67,6 +73,34 @@ uint32_t thread_link_id(void)
     return id;
 }
 
+/* 录音确认独立于界面请求编号，短时断线后保留最后连续收到的帧号。 */
+void thread_link_audio_begin(uint32_t id)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    audio_id = id;
+    confirmed = 0;
+    audio_active = true;
+    xSemaphoreGive(lock);
+}
+
+uint16_t thread_link_audio_confirmed(void)
+{
+    uint16_t value;
+
+    xSemaphoreTake(lock, portMAX_DELAY);
+    value = confirmed;
+    xSemaphoreGive(lock);
+
+    return value;
+}
+
+void thread_link_audio_end(void)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    audio_active = false;
+    xSemaphoreGive(lock);
+}
+
 bool thread_link_audio_ready(void)
 {
     bool ready;
@@ -76,7 +110,11 @@ bool thread_link_audio_ready(void)
         return false;
     }
     xSemaphoreTake(lock, portMAX_DELAY);
+#if CONFIG_AIRREMOTE_AUDIO_25MS
+    ready = subscribed && mtu >= 211;
+#else
     ready = subscribed && mtu >= 171;
+#endif
     xSemaphoreGive(lock);
 
     return ready;
@@ -125,6 +163,10 @@ void thread_link_request(uint8_t command, uint16_t page, uint8_t row)
         return;
     }
     xSemaphoreTake(lock, portMAX_DELAY);
+    if (command == THREAD_REFRESH || command == THREAD_STATUS)
+    {
+        cached_step = 0;
+    }
     request.id++;
     request.command = command;
     request.page = page;
@@ -165,6 +207,40 @@ uint8_t thread_link_take_progress(void)
     return stage;
 }
 
+/* 单行回传只占接收区第一行。第二行用于移动时的临时交换，第三行保留刚滑出的标题。 */
+bool thread_link_shift(thread_page_t *page, uint16_t index, uint8_t step)
+{
+    size_t size = 2 * THREAD_HALF_BYTES;
+    bool previous = step == THREAD_STEP_PREV;
+    bool hit;
+    uint8_t *bitmap = page->bitmap;
+    uint8_t *cached = incoming.bitmap + 2 * size;
+    uint8_t *swap = incoming.bitmap + size;
+    uint8_t flags = page->flags;
+
+    xSemaphoreTake(lock, portMAX_DELAY);
+    hit = cached_step == step && cached_index == index && !request.command;
+    request.command = 0;
+    complete = false;
+    if (hit)
+    {
+        memcpy(swap, cached, size);
+    }
+    memcpy(cached, bitmap + (previous ? 2 * size : 0), size);
+    memmove(bitmap + (previous ? size : 0), bitmap + (previous ? 0 : size), 2 * size);
+    if (hit)
+    {
+        memcpy(bitmap + (previous ? 0 : 2 * size), swap, size);
+    }
+    page->flags = hit ? cached_flags : (previous ? THREAD_NEXT : THREAD_PREV);
+    cached_flags = flags;
+    cached_index = previous ? index + 1 : index - 1;
+    cached_step = previous ? THREAD_STEP_NEXT : THREAD_STEP_PREV;
+    xSemaphoreGive(lock);
+
+    return hit;
+}
+
 bool thread_link_take(thread_page_t *page)
 {
     bool ready;
@@ -186,6 +262,10 @@ bool thread_link_take(thread_page_t *page)
         {
             page->flags = (page->flags & (THREAD_PREV | THREAD_NEXT)) | incoming.flags;
         }
+        else if (request.command == THREAD_PAGE && !incoming.count && (request.row & THREAD_EXTENDED))
+        {
+            page->flags = incoming.flags & (THREAD_PREV | THREAD_NEXT);
+        }
         else if (incoming.count == 1)
         {
             uint16_t offset = (request.row & ~THREAD_PAGE_COMPRESSION) == THREAD_STEP_PREV ? 0 : 4 * THREAD_HALF_BYTES;
@@ -199,6 +279,7 @@ bool thread_link_take(thread_page_t *page)
         }
         else
         {
+            cached_step = 0;
             memcpy(page, &incoming, sizeof(*page));
         }
         complete = false;
@@ -254,6 +335,17 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     uint8_t direction;
     uint16_t expected;
 
+    if (length == 6)
+    {
+        memcpy(&id, data, 4);
+        memcpy(&offset, data + 4, 2);
+        if (audio_active && id == audio_id && offset > confirmed && offset <= 3001)
+        {
+            confirmed = offset;
+        }
+
+        return ESP_GATT_OK;
+    }
     if (length < 8)
     {
         return ESP_GATT_INVALID_ATTR_LEN;
@@ -263,6 +355,10 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     packed = (data[6] & THREAD_PACKED_COUNT) != 0;
     count = data[6] & ~THREAD_PACKED_COUNT;
     direction = request.row & ~THREAD_PAGE_COMPRESSION;
+    if (request.command == THREAD_PAGE)
+    {
+        direction &= ~THREAD_EXTENDED;
+    }
     expected = count * 2 * THREAD_HALF_BYTES;
     flags = data[7];
     size = length - 8;
@@ -288,6 +384,7 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     if (offset != received || count > THREAD_ROWS || (!status_row && (flags & ~127)) ||
         (flags == THREAD_UNCONFIRMED && request.command != THREAD_SEND) ||
         (flags == THREAD_UNCHANGED && request.command != THREAD_STATUS) ||
+        (flags == (THREAD_RECORDING | THREAD_RESUME) && request.command != THREAD_START) ||
         (count && (count != THREAD_ROWS && !(count == 1 && single_row))) ||
         (count && !status_row && (flags & ~(THREAD_PREV | THREAD_NEXT))) ||
         (request.command >= THREAD_OPEN && request.command != THREAD_STATUS && count) ||
@@ -298,6 +395,10 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     if (offset && (count != incoming.count || flags != incoming.flags))
     {
         return ESP_GATT_INVALID_PDU;
+    }
+    if (count == THREAD_ROWS)
+    {
+        cached_step = 0;
     }
     incoming.count = count;
     incoming.flags = flags;
@@ -415,11 +516,15 @@ bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_
     {
         xSemaphoreTake(lock, portMAX_DELAY);
         subscribed = false;
+        cached_step = 0;
         mtu = 23;
         congested = false;
-        request.command = 0;
-        progress = 0;
-        complete = false;
+        if (request.command != THREAD_SEND && request.command != THREAD_CANCEL)
+        {
+            request.command = 0;
+            progress = 0;
+            complete = false;
+        }
         xSemaphoreGive(lock);
     }
 

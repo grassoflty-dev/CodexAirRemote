@@ -179,7 +179,8 @@ static void request_with_reason(uint8_t command, thread_mic_result_t reason)
     }
     else
     {
-        thread_link_request(command, page, command == THREAD_SEND ? THREAD_EXTENDED : (uint8_t)reason);
+        thread_link_request(command, page, command == THREAD_SEND || command == THREAD_START ?
+                            THREAD_EXTENDED : (uint8_t)reason);
     }
 }
 
@@ -192,30 +193,30 @@ static void request(uint8_t command)
 static void move_selection(int direction)
 {
     uint8_t step;
-    uint8_t *bitmap = visible.bitmap;
-    size_t row_bytes = 2 * THREAD_HALF_BYTES;
+    bool cached;
 
     queued_step = 0;
     if (direction < 0 && page && (visible.flags & THREAD_PREV))
     {
         page--;
         step = THREAD_STEP_PREV;
-        memmove(bitmap + row_bytes, bitmap, 2 * row_bytes);
-        visible.flags = THREAD_NEXT;
     }
     else if (direction > 0 && page < UINT16_MAX && (visible.flags & THREAD_NEXT))
     {
         page++;
         step = THREAD_STEP_NEXT;
-        memmove(bitmap, bitmap + row_bytes, 2 * row_bytes);
-        visible.flags = THREAD_PREV;
     }
     else
     {
         return;
     }
+    cached = thread_link_shift(&visible, page, step);
     app_ui_note_activity();
     show_detail(false);
+    if (!cached)
+    {
+        lv_label_set_text_static(header, "正在加载会话");
+    }
     for (int i = 0; i < THREAD_ROWS; i++)
     {
         lv_obj_invalidate(titles[i]);
@@ -224,7 +225,7 @@ static void move_selection(int direction)
     started = lv_tick_get();
     received_bytes = 0;
     last_fragment = started;
-    thread_link_request(THREAD_PAGE, page, step | THREAD_PAGE_COMPRESSION);
+    thread_link_request(THREAD_PAGE, page, step | THREAD_PAGE_COMPRESSION | (cached ? THREAD_EXTENDED : 0));
 }
 
 static void back(void)
@@ -277,6 +278,11 @@ static void touch(lv_event_t *event)
             else if (!open_after_page && abs(dy) >= SWIPE && abs(dy) > abs(dx))
             {
                 queued_step = dy < 0 ? 1 : -1;
+                if ((queued_step < 0 && (visible.flags & THREAD_PREV)) ||
+                    (queued_step > 0 && (visible.flags & THREAD_NEXT)))
+                {
+                    move_selection(queued_step);
+                }
             }
 
             return;
@@ -580,7 +586,7 @@ void thread_panel_tick(void)
     else if (command >= THREAD_START && command <= THREAD_CANCEL)
     {
         recording = (visible.flags & THREAD_RECORDING) != 0;
-        if (recording && !thread_mic_start(thread_link_id()))
+        if (recording && !thread_mic_start(thread_link_id(), (visible.flags & THREAD_RESUME) != 0))
         {
             recording = false;
             request_with_reason(THREAD_CANCEL, THREAD_MIC_START_ERROR);

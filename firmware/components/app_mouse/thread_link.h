@@ -26,6 +26,7 @@ enum
     THREAD_ERROR = 4,
     THREAD_STALE = 8,
     THREAD_RECORDING = 16,
+    THREAD_RESUME = 32,
     THREAD_UNCHANGED = 32,
     THREAD_UNCONFIRMED = 64,
     THREAD_PAGE_COMPRESSION = 64,
@@ -51,11 +52,15 @@ typedef struct
 } thread_page_t;
 
 bool thread_link_audio_ready(void);
+void thread_link_audio_begin(uint32_t id);
+uint16_t thread_link_audio_confirmed(void);
+void thread_link_audio_end(void);
 esp_err_t thread_link_audio(void *data, uint16_t length);
 uint32_t thread_link_id(void);
 void thread_link_init(void);
 bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_ble_gatts_cb_param_t *param);
 void thread_link_request(uint8_t command, uint16_t page, uint8_t row);
 bool thread_link_take(thread_page_t *page);
+bool thread_link_shift(thread_page_t *page, uint16_t index, uint8_t step);
 uint8_t thread_link_take_progress(void);
 uint16_t thread_link_received(void);

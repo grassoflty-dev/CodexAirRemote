@@ -549,6 +549,7 @@ static void refresh_battery(bool force)
 static void enter_standby(void)
 {
     standby_active = true;
+    ble_mouse_set_idle(true);
     lv_obj_move_to_index(standby_page, -1); /* keep it above hint_panel/status */
     lv_obj_set_hidden(standby_page, false);
 
@@ -590,6 +591,7 @@ static void enter_standby(void)
 static void leave_standby(const char *why)
 {
     standby_active = false;
+    ble_mouse_set_idle(false);
     lv_obj_set_hidden(standby_page, true);
     /* 电量标签挂回主屏幕原来的右上角位置（边距与主界面一致）。 */
     lv_obj_set_parent(battery_label, main_screen);

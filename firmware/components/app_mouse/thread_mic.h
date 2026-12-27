@@ -16,7 +16,7 @@ typedef enum
 } thread_mic_result_t;
 
 void thread_mic_diagnostics(uint8_t phase, uint8_t reason);
-bool thread_mic_start(uint32_t id);
+bool thread_mic_start(uint32_t id, bool resume);
 void thread_mic_stop(bool send);
 uint8_t thread_mic_level(void);
 bool thread_mic_running(void);

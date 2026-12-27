@@ -141,51 +141,16 @@ function Start-Server
     $server.StandardInput.BaseStream.Flush()
 }
 
-function Get-LastAnswerTime([string] $threadId)
-{
-    $params = @{threadId = $threadId; limit = 1; sortDirection = 'desc'; itemsView = 'summary'}
-    $page = $null
-    $answer = $null
-
-    do
-    {
-        $page = Invoke-Rpc 'thread/turns/list' $params
-        foreach ($turn in $page.data)
-        {
-            # 进行中的提问和进度消息不能替代上一条正式回答。
-            $answer = $turn.items | Where-Object {
-                $_.type -eq 'agentMessage' -and
-                ($_.phase -eq 'final_answer' -or (!$_.phase -and $turn.status -eq 'completed'))
-            } | Select-Object -Last 1
-            if ($answer.completedAtMs)
-            {
-                return [long]$answer.completedAtMs
-            }
-            if ($answer -and $turn.completedAt)
-            {
-                return [long]$turn.completedAt * 1000
-            }
-        }
-        $params.cursor = $page.nextCursor
-        $params.limit = 10
-    } while ($page.nextCursor)
-
-    return 0L
-}
-
+# 只读取最近七天更新过的主会话，按更新时间倒序分页。
 function Get-Threads
 {
+    $cutoff = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 7 * 86400
     $cursor = $null
     $items = [Collections.Generic.List[object]]::new()
-    $order = @(
-        @{Expression = 'answerTime'; Descending = $true}
-        @{Expression = 'createdAt'; Descending = $true}
-        @{Expression = 'id'; Descending = $false}
-    )
+    $params = @{limit = 100; archived = $false; sortKey = 'updated_at'; sortDirection = 'desc'}
 
     do
     {
-        $params = @{limit = 100; archived = $false; sortKey = 'created_at'; sortDirection = 'desc'}
         if ($cursor)
         {
             $params.cursor = $cursor
@@ -193,16 +158,19 @@ function Get-Threads
         $result = Invoke-Rpc 'thread/list' $params
         foreach ($item in $result.data)
         {
+            if ([long]$item.updatedAt -le $cutoff)
+            {
+                return $items
+            }
             if (!$item.ephemeral -and !$item.parentThreadId -and !$item.agentRole)
             {
-                $item | Add-Member -NotePropertyName answerTime -NotePropertyValue (Get-LastAnswerTime $item.id)
                 $items.Add($item)
             }
         }
         $cursor = $result.nextCursor
     } while ($cursor)
 
-    return $items | Sort-Object -Property $order
+    return $items
 }
 
 function Get-LatestTurn([string] $threadId)
@@ -353,11 +321,17 @@ function Read-BoardDiagnostics($reader)
     $errors = $reader.ReadByte()
     $txLength = 0
     $elapsed = 0
+    $heap = ''
 
-    if ($reader.UnconsumedBufferLength -eq 4)
+    if ($reader.UnconsumedBufferLength -in 4, 12)
     {
         $txLength = $reader.ReadUInt16()
         $elapsed = $reader.ReadUInt16()
+        if ($reader.UnconsumedBufferLength -eq 8)
+        {
+            $heap = " 空闲=$($reader.ReadUInt16() * 16) 最大块=$($reader.ReadUInt16() * 16) 最低=$($reader.ReadUInt16() * 16)"
+            $heap += " 缓存=$($reader.ReadByte()) 帧 间隔=$($reader.ReadByte()) ms"
+        }
     }
 
     if ($rssi -gt 127)
@@ -370,22 +344,46 @@ function Read-BoardDiagnostics($reader)
     $detail = "阶段=$phase 电源=$source VSYS=$system mV BAT=$battery mV RSSI=$signal 间隔=$timing 延迟=$latency"
     $detail += " 帧数=$frames 队列峰值=$depth 重试=$retries 最长等待=$wait ms 原因=$reason 错误位=$errors"
     $detail += " 发送包长=$txLength 字节 录音耗时=$elapsed ms"
-    Write-BridgeTrace '板端诊断' $detail
+    Write-BridgeTrace '板端诊断' ($detail + $heap)
+}
+
+# 使用 WinRT 数据读取器识别控制通知，避免依赖 COM 对象的动态 Length 属性。
+function Read-Request($reader)
+{
+    $id = $reader.ReadUInt32()
+    $index = $reader.ReadUInt16()
+    $command = $reader.ReadByte()
+    $direction = $reader.ReadByte()
+    $compress = $command -in 1, 2, 7 -and ($direction -band 64)
+
+    if ($compress)
+    {
+        $direction = $direction -band 191
+    }
+
+    return @{id = $id; index = $index; command = $command; direction = $direction; compress = $compress}
 }
 
 function Receive-Audio($buffer)
 {
     $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod("FromBuffer").Invoke($null, @($buffer))
+
     try
     {
         $reader.ByteOrder = 'LittleEndian'
-        if ($reader.UnconsumedBufferLength -in 24, 28 -and $reader.ReadUInt32() -eq 0x31445241)
+        if ($reader.UnconsumedBufferLength -eq 8)
+        {
+            $script:nextRequest = Read-Request $reader
+
+            return $false
+        }
+        if ($reader.UnconsumedBufferLength -in 24, 28, 36 -and $reader.ReadUInt32() -eq 0x31445241)
         {
             Read-BoardDiagnostics $reader
 
             return [bool]$recording
         }
-        if ($reader.UnconsumedBufferLength -ne 168)
+        if ($reader.UnconsumedBufferLength -notin 168, 208)
         {
             return $false
         }
@@ -397,7 +395,28 @@ function Receive-Audio($buffer)
             return $true
         }
         $recording.lastAudio.Restart()
-        if ($recording.ended -or $number -ne $recording.next -or $number -gt 3000 -or $samples -notin 0, 320)
+        if ($reader.UnconsumedBufferLength -eq 200 -and !$recording.resume)
+        {
+            $recording.invalid = $true
+
+            return $true
+        }
+        if ($recording.resume -and ($number -lt $recording.next -or ($recording.ended -and !$samples)))
+        {
+            $recording.ackDue = $true
+
+            return $true
+        }
+        if ($recording.resume -and $number -gt $recording.next -and $number -le 3000)
+        {
+            $recording.ackDue = $true
+
+            return $true
+        }
+        if ($recording.ended -or $number -ne $recording.next -or $number -gt 3000 -or
+            ($samples -and $samples -ne 2 * $reader.UnconsumedBufferLength) -or
+            ($recording.frameSize -and $recording.frameSize -ne $reader.UnconsumedBufferLength) -or
+            ($samples -and ($number + 1) * $samples -gt 960000))
         {
             if (!$recording.invalid)
             {
@@ -409,12 +428,19 @@ function Receive-Audio($buffer)
         if (!$samples)
         {
             $recording.ended = $true
+            $recording.ackDue = $recording.resume
             return $true
         }
-        $bytes = [byte[]]::new(160)
+        $recording.frameSize = $reader.UnconsumedBufferLength
+        $bytes = [byte[]]::new($recording.frameSize)
         $reader.ReadBytes($bytes)
         $recording.data.Write($bytes, 0, $bytes.Length)
         $recording.next++
+        if ($recording.resume -and ($recording.next - $recording.confirmed -ge 5 -or
+            $recording.ackClock.ElapsedMilliseconds -ge 100))
+        {
+            $recording.ackDue = $true
+        }
         return $true
     }
     finally
@@ -560,6 +586,11 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
     }
     if ($command -in 1, 2, 7)
     {
+        if ($command -ne 1 -and $threads.Count -and
+            [long]$threads[-1].updatedAt -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 7 * 86400)
+        {
+            return @{flags = 8; data = [byte[]]::new(0)}
+        }
         if ($command -ne 1 -and !$threads.Count)
         {
             return @{flags = 8; data = [byte[]]::new(0)}
@@ -567,6 +598,13 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
         if ($command -ne 2)
         {
             $titleImages.Clear()
+        }
+        if ($command -eq 2 -and $direction -in 129, 130 -and $index -lt $threads.Count)
+        {
+            $flags = [int]($index -gt 0) + 2 * [int]($index + 1 -lt $threads.Count)
+            $script:lastPage = $null
+
+            return @{flags = $flags; data = [byte[]]::new(0)}
         }
         $page = Get-Page $index
         $script:pendingPage = $page
@@ -630,10 +668,12 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
         Clear-Recording
         $script:recording = @{
             id = $id; threadId = $item.id; data = [IO.MemoryStream]::new()
-            next = 0; invalid = $false; ended = $false
+            next = 0; invalid = $false; ended = $false; frameSize = 0
+            resume = $direction -eq 128; confirmed = 0; ackDue = $false
+            ackClock = [Diagnostics.Stopwatch]::StartNew()
             lastAudio = [Diagnostics.Stopwatch]::StartNew()
         }
-        $reply.flags = 16
+        $reply.flags = if ($recording.resume) { 48 } else { 16 }
     }
     elseif ($command -eq 5)
     {
@@ -665,28 +705,14 @@ function Test-NewPageRequest($queue, [uint32] $id)
 {
     $event = $null
     $buffer = $null
-    $reader = $null
 
     while ($queue.TryTake([ref]$event, 0))
     {
         $buffer = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattValueChangedEventArgs].GetProperty('CharacteristicValue').GetValue($event)
-        if ($buffer.Length -ne 8)
+        $null = Receive-Audio $buffer
+        if ($nextRequest -and $nextRequest.id -ne $id)
         {
-            $null = Receive-Audio $buffer
-            continue
-        }
-        $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod('FromBuffer').Invoke($null, @($buffer))
-        try
-        {
-            $reader.ByteOrder = 'LittleEndian'
-            if ($reader.ReadUInt32() -ne $id)
-            {
-                return $true
-            }
-        }
-        finally
-        {
-            ([System.IDisposable]$reader).Dispose()
+            return $true
         }
     }
 
@@ -748,6 +774,7 @@ function Write-Reply($characteristic, [uint32] $id, $reply, $device, $queue = $n
     {
         throw 'Invalid BLE MTU'
     }
+    $part = $null
     $offset = 0
     $chunkIndex = 0
     $count = [byte]($length / 2400)
@@ -801,8 +828,13 @@ function Write-Reply($characteristic, [uint32] $id, $reply, $device, $queue = $n
             {
                 $writer.WriteBytes($payload)
             }
+            $part = [Diagnostics.Stopwatch]::StartNew()
             $operation = $method.Invoke($characteristic, @($writer.DetachBuffer(), $option))
             $result = Wait-Result $operation ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]) -device $device
+            if ($length -and $part.ElapsedMilliseconds -ge 250)
+            {
+                Write-BridgeTrace '慢分片' "偏移=$offset 写入=$($part.ElapsedMilliseconds) ms"
+            }
             if ($result -ne 'Success')
             {
                 $script:bridgeStage = "蓝牙写入 $result"
@@ -817,6 +849,39 @@ function Write-Reply($characteristic, [uint32] $id, $reply, $device, $queue = $n
     } while ($offset -lt $length)
 
     return $true
+}
+
+# 累计确认号表示下一帧的序号，结束帧也计入确认。
+function Confirm-Audio($characteristic, $device)
+{
+    $writer = $null
+    $option = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattWriteOption,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]::WriteWithoutResponse
+    $next = $recording.next + [int]$recording.ended
+    $result = $null
+    $bufferType = [Windows.Storage.Streams.IBuffer,Windows.Storage.Streams,ContentType=WindowsRuntime]
+    $method = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristic].GetMethod('WriteValueAsync', [type[]]@($bufferType, $option.GetType()))
+    $operation = $null
+
+    $writer = [Windows.Storage.Streams.DataWriter,Windows.Storage.Streams,ContentType=WindowsRuntime]::new()
+    try
+    {
+        $writer.ByteOrder = 'LittleEndian'
+        $writer.WriteUInt32($recording.id)
+        $writer.WriteUInt16($next)
+        $operation = $method.Invoke($characteristic, @($writer.DetachBuffer(), $option))
+        $result = Wait-Result $operation ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]) -timeout 500 -device $device
+        if ($result -ne 'Success')
+        {
+            throw '蓝牙录音确认失败。'
+        }
+        $recording.confirmed = $next
+        $recording.ackDue = $false
+        $recording.ackClock.Restart()
+    }
+    finally
+    {
+        ([System.IDisposable]$writer).Dispose()
+    }
 }
 
 # Windows PowerShell 5.1 通过 WinRT 的事件令牌订阅通知，回调线程只负责入队。
@@ -844,6 +909,9 @@ function Connect-Board
     $device = Wait-Result ([Windows.Devices.Bluetooth.BluetoothLEDevice]::FromIdAsync($board.Id)) ([Windows.Devices.Bluetooth.BluetoothLEDevice])
     $service = $null
     $subscription = $null
+    $snapshot = $null
+
+    $script:nextRequest = $null
     try
     {
         $script:bridgeStage = '发现会话服务'
@@ -877,34 +945,40 @@ function Connect-Board
             {
                 throw '蓝牙链路已断开。'
             }
-            $result = Wait-Result ($characteristic.ReadValueAsync('Uncached')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]) -device $device
-            if ($result.Status -ne 'Success')
+            if (!$nextRequest -and (!$snapshot -or $snapshot.ElapsedMilliseconds -ge 8000))
             {
-                $script:bridgeStage = "蓝牙读取 $($result.Status)"
-                throw 'BLE read failed'
-            }
-            $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod("FromBuffer").Invoke($null, @($result.Value))
-            try
-            {
-                $reader.ByteOrder = 'LittleEndian'
-                if ($reader.UnconsumedBufferLength -ne 8)
+                $result = Wait-Result ($characteristic.ReadValueAsync('Uncached')) ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]) -device $device
+                if ($result.Status -ne 'Success')
                 {
-                    throw 'Invalid BLE request length'
+                    $script:bridgeStage = "蓝牙读取 $($result.Status)"
+                    throw 'BLE read failed'
                 }
-                $id = $reader.ReadUInt32()
-                $index = $reader.ReadUInt16()
-                $command = $reader.ReadByte()
-                $direction = $reader.ReadByte()
-                $compress = $command -in 1, 2, 7 -and ($direction -band 64)
-                if ($compress)
+                $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod('FromBuffer').Invoke($null, @($result.Value))
+                try
                 {
-                    $direction = $direction -band 191
+                    $reader.ByteOrder = 'LittleEndian'
+                    if ($reader.UnconsumedBufferLength -ne 8)
+                    {
+                        throw 'Invalid BLE request length'
+                    }
+                    $script:nextRequest = Read-Request $reader
+                    $snapshot = [Diagnostics.Stopwatch]::StartNew()
+                }
+                finally
+                {
+                    ([System.IDisposable]$reader).Dispose()
                 }
             }
-            finally
+            if ($recording -and $recording.resume -and $recording.ackDue)
             {
-                ([System.IDisposable]$reader).Dispose()
+                Confirm-Audio $characteristic $device
             }
+            $id = $nextRequest.id
+            $index = $nextRequest.index
+            $command = $nextRequest.command
+            $direction = $nextRequest.direction
+            $compress = $nextRequest.compress
+            $script:nextRequest = $null
             if ($connected -and !$connected.WaitOne(0))
             {
                 $null = $connected.Set()
@@ -992,7 +1066,7 @@ function Connect-Board
                     Write-BridgeTrace $bridgeStage "处理 $prepareMs ms 蓝牙回传 $writeMs ms 数据=$($reply.data.Length) 标志=$($reply.flags)"
                 }
             }
-            do
+            while (!$nextRequest)
             {
                 $script:bridgeStage = if ($recording) { '接收录音' } else { '等待通知' }
                 $wait = if ($recording) { 250 } else { 1000 }
@@ -1001,6 +1075,10 @@ function Connect-Board
                     return
                 }
                 $audio = Read-AudioNotification $subscription.queue $wait
+                if ($recording -and $recording.resume -and $recording.ackDue)
+                {
+                    Confirm-Audio $characteristic $device
+                }
                 if (!$audio -and $recording -and !$recording.ended -and $recording.lastAudio.ElapsedMilliseconds -ge 5000)
                 {
                     Write-BridgeTrace $bridgeStage "音频超时 已接收 $($recording.next) 帧"
@@ -1011,7 +1089,11 @@ function Connect-Board
                 {
                     throw '蓝牙链路已断开。'
                 }
-            } while ($audio)
+                if (!$audio -and !$nextRequest -and $snapshot.ElapsedMilliseconds -ge 8000)
+                {
+                    break
+                }
+            }
         }
     }
     finally
@@ -1020,14 +1102,24 @@ function Connect-Board
         {
             $null = $connected.Reset()
         }
-        if ($recording -and !$recording.ended -and !(Test-Stop))
+        if ($recording -and $recording.resume -and !$recording.invalid -and !(Test-Stop) -and
+            $recording.lastAudio.ElapsedMilliseconds -lt 5000)
+        {
+            $recording.ackDue = $true
+            Write-BridgeTrace '等待续传' "已收 $($recording.next) 帧"
+        }
+        elseif ($recording -and !$recording.ended -and !(Test-Stop))
         {
             $gapMs = $recording.lastAudio.ElapsedMilliseconds
 
             Write-BridgeTrace '录音中断' "收到 $($recording.next) 帧，距最后一帧 $gapMs ms，丢帧=$($recording.invalid)"
             Set-VoiceError '蓝牙连接中断，录音已停止，请重新录音。'
+            Clear-Recording
         }
-        Clear-Recording
+        else
+        {
+            Clear-Recording
+        }
         if ($subscription)
         {
             $null = $subscription.type.GetMethod('remove_ValueChanged').Invoke($characteristic, @($subscription.token))
@@ -1111,7 +1203,13 @@ try
             $detail = '断开 {0} 0x{1:X8}' -f $reason.GetType().Name, $reason.HResult
             Write-BridgeTrace $bridgeStage $detail
             Write-Warning $_.Exception.Message
-            if ($stopSignal.WaitOne(1000))
+            if ($recording -and $recording.lastAudio.ElapsedMilliseconds -ge 5000)
+            {
+                Set-VoiceError '蓝牙中断，录音不完整，请重新录音。'
+                Clear-Recording
+            }
+            $delay = if ($recording) { 100 } else { 1000 }
+            if ($stopSignal.WaitOne($delay))
             {
                 break
             }
@@ -1120,6 +1218,7 @@ try
 }
 finally
 {
+    Clear-Recording
     if ($server)
     {
         if (!$server.HasExited)

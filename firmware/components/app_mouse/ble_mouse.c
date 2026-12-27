@@ -666,33 +666,43 @@ void ble_mouse_sample_rssi(void)
     }
 }
 
-/* 录音前检查当前连接。仅在间隔偏长或存在从机延迟时请求低延迟参数。 */
-void ble_mouse_prepare_audio(void)
+/* 仅在进入或退出待机时更新连接参数，避免频繁协商。实际参数由主机决定。 */
+void ble_mouse_set_idle(bool idle)
 {
     esp_gap_conn_params_t current;
     esp_ble_conn_update_params_t preferred = {0};
+    uint16_t min_ms = idle ? 60 : 15;
+    uint16_t max_ms = idle ? 100 : 20;
 
-    if (!ble_mouse_connected() || !s_remote_known)
+    if (!ble_mouse_connected() || !s_remote_known ||
+        esp_ble_get_current_conn_params(s_remote_bda, &current) != ESP_OK)
     {
         return;
     }
-    if (atomic_load(&s_tx_length) < 175)
+    if (current.interval >= ESP_BLE_GAP_CONN_ITVL_MS(min_ms) &&
+        current.interval <= ESP_BLE_GAP_CONN_ITVL_MS(max_ms) && !current.latency)
+    {
+        return;
+    }
+    if (current.timeout <= 2 * max_ms / 10)
+    {
+        return;
+    }
+    memcpy(preferred.bda, s_remote_bda, sizeof(preferred.bda));
+    preferred.min_int = ESP_BLE_GAP_CONN_ITVL_MS(min_ms);
+    preferred.max_int = ESP_BLE_GAP_CONN_ITVL_MS(max_ms);
+    preferred.latency = 0;
+    preferred.timeout = current.timeout;
+    esp_ble_gap_update_conn_params(&preferred);
+}
+
+void ble_mouse_prepare_audio(void)
+{
+    if (ble_mouse_connected() && s_remote_known && atomic_load(&s_tx_length) < 175)
     {
         esp_ble_gap_set_pkt_data_len(s_remote_bda, 251);
     }
-    if (esp_ble_get_current_conn_params(s_remote_bda, &current) != ESP_OK)
-    {
-        return;
-    }
-    if (current.interval > ESP_BLE_GAP_CONN_ITVL_MS(20) || current.latency)
-    {
-        memcpy(preferred.bda, s_remote_bda, sizeof(preferred.bda));
-        preferred.min_int = ESP_BLE_GAP_CONN_ITVL_MS(15);
-        preferred.max_int = ESP_BLE_GAP_CONN_ITVL_MS(20);
-        preferred.latency = 0;
-        preferred.timeout = current.timeout;
-        esp_ble_gap_update_conn_params(&preferred);
-    }
+    ble_mouse_set_idle(false);
 }
 
 uint16_t ble_mouse_tx_length(void)

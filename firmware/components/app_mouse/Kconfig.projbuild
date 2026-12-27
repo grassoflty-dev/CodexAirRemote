@@ -1,0 +1,10 @@
+menu "Codex Air Remote"
+
+config AIRREMOTE_AUDIO_25MS
+    bool "25 ms audio frames for comparison"
+    default n
+    help
+        仅供对照测试。需要支持连续确认的桥接程序，ATT MTU 至少为 211。
+        默认使用 20 毫秒音频帧。
+
+endmenu

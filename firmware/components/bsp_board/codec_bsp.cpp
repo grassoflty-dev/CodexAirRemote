@@ -23,7 +23,7 @@ CodecPort::CodecPort(I2cMasterBus &i2cbus, const char *board_name) : i2cbus_(i2c
         return;
     }
 
-    playback_ = get_playback_handle();
+    playback_ = NULL;
     record_ = get_record_handle();
     if (!record_) {
         ESP_LOGE(TAG, "No microphone stream: check the board config table");
@@ -34,15 +34,12 @@ CodecPort::CodecPort(I2cMasterBus &i2cbus, const char *board_name) : i2cbus_(i2c
     format.sample_rate = 16000;
     format.channel = 2;
     format.bits_per_sample = 16;
-    if (playback_ && esp_codec_dev_open(playback_, &format) != ESP_CODEC_DEV_OK) {
-        ESP_LOGW(TAG, "Speaker path unavailable, voice recording only");
-    }
     if (esp_codec_dev_open(record_, &format) != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "Could not open the microphone stream");
         record_ = NULL;
         return;
     }
-    ESP_LOGI(TAG, "ES8311/ES7210 ready at 16 kHz stereo");
+    ESP_LOGI(TAG, "ES7210 recording ready at 16 kHz stereo");
 }
 
 CodecPort::~CodecPort()
