@@ -123,6 +123,7 @@ static bool s_remote_known;
 static atomic_int s_rssi = 127;
 static atomic_uint s_interval;
 static atomic_uint s_latency;
+static atomic_uint s_tx_length;
 static atomic_bool s_reconnect_pending;/* The controller can answer the advertising-enable HCI command with "memory
  * full" right after the HID service is created. Retrying with a short backoff
  * recovers from that transient failure; success is only reported when the
@@ -373,6 +374,12 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *data
             atomic_store(&s_latency, data->update_conn_params.latency);
         }
         break;
+    case ESP_GAP_BLE_SET_PKT_LENGTH_COMPLETE_EVT:
+        if (data->pkt_data_length_cmpl.status == ESP_BT_STATUS_SUCCESS)
+        {
+            atomic_store(&s_tx_length, data->pkt_data_length_cmpl.params.tx_len);
+        }
+        break;
     case ESP_GAP_BLE_READ_RSSI_COMPLETE_EVT:
         if (data->read_rssi_cmpl.status == ESP_BT_STATUS_SUCCESS)
         {
@@ -436,6 +443,7 @@ static void hid_event(void *arg, esp_event_base_t base, int32_t event, void *dat
         atomic_store(&s_rssi, 127);
         atomic_store(&s_interval, 0);
         atomic_store(&s_latency, 0);
+        atomic_store(&s_tx_length, 0);
         atomic_store(&advertising, false);
         atomic_store(&reports_ready, false);
         atomic_store(&adv_slow_active, false); /* back to fast advertising */
@@ -664,8 +672,15 @@ void ble_mouse_prepare_audio(void)
     esp_gap_conn_params_t current;
     esp_ble_conn_update_params_t preferred = {0};
 
-    if (!ble_mouse_connected() || !s_remote_known ||
-        esp_ble_get_current_conn_params(s_remote_bda, &current) != ESP_OK)
+    if (!ble_mouse_connected() || !s_remote_known)
+    {
+        return;
+    }
+    if (atomic_load(&s_tx_length) < 175)
+    {
+        esp_ble_gap_set_pkt_data_len(s_remote_bda, 251);
+    }
+    if (esp_ble_get_current_conn_params(s_remote_bda, &current) != ESP_OK)
     {
         return;
     }
@@ -678,6 +693,11 @@ void ble_mouse_prepare_audio(void)
         preferred.timeout = current.timeout;
         esp_ble_gap_update_conn_params(&preferred);
     }
+}
+
+uint16_t ble_mouse_tx_length(void)
+{
+    return atomic_load(&s_tx_length);
 }
 
 void ble_mouse_link_stats(int8_t *rssi, uint16_t *interval, uint16_t *latency)

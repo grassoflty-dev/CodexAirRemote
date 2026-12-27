@@ -13,6 +13,7 @@ bool ble_mouse_connected(void);
 unsigned ble_mouse_generation(void);
 void ble_mouse_sample_rssi(void);
 void ble_mouse_prepare_audio(void);
+uint16_t ble_mouse_tx_length(void);
 void ble_mouse_link_stats(int8_t *rssi, uint16_t *interval, uint16_t *latency);
 /* True once the host has enabled HID report notifications (first indication
  * accepted); reports are dropped and probes are throttled before that. */

@@ -14,8 +14,8 @@ enum
 {
     SAMPLES = 320,
     MAX_FRAMES = 3000,
-    AUDIO_QUEUE_FRAMES = 24,
-    AUDIO_RETRY_MS = 480,
+    AUDIO_QUEUE_FRAMES = 32,
+    AUDIO_RETRY_MS = 640,
     AUDIO_REPORT_FRAMES = 100,
     AUDIO_PROGRESS = 10,
     AUDIO_RETRY_DELAY_MS = 4
@@ -58,9 +58,15 @@ typedef struct
     uint16_t frames;
     uint8_t reason;
     uint8_t errors;
+    uint16_t tx_length;
+    uint16_t elapsed_ms;
 } audio_diagnostics_t;
 
-_Static_assert(sizeof(audio_diagnostics_t) == 24, "diagnostics packet layout");
+static audio_diagnostics_t deferred_report;
+static bool deferred_valid;
+static int64_t recording_started;
+
+_Static_assert(sizeof(audio_diagnostics_t) == 28, "diagnostics packet layout");
 
 /* ARD1 独立通知只包含数值。USB 未连接时同样能通过 BLE 传给桥接程序。 */
 void thread_mic_diagnostics(uint8_t phase, uint8_t reason)
@@ -68,9 +74,14 @@ void thread_mic_diagnostics(uint8_t phase, uint8_t reason)
     audio_diagnostics_t report = {.magic = 0x31445241, .phase = phase, .reason = reason};
     bool powered;
 
+    if (phase == THREAD_START && deferred_valid)
+    {
+        deferred_valid = thread_link_audio(&deferred_report, sizeof(deferred_report)) != ESP_OK;
+    }
     powered = board_power_snapshot(&report.system_mv, &report.battery_mv);
     report.power = (powered ? 1 : 0) | (usb_serial_jtag_is_connected() ? 2 : 0);
     ble_mouse_link_stats(&report.rssi, &report.interval, &report.latency);
+    report.tx_length = ble_mouse_tx_length();
     if (phase == THREAD_START || phase == AUDIO_PROGRESS)
     {
         ble_mouse_sample_rssi();
@@ -82,8 +93,13 @@ void thread_mic_diagnostics(uint8_t phase, uint8_t reason)
         report.wait_ms = longest_wait;
         report.frames = frames_sent;
         report.errors = error_mask;
+        report.elapsed_ms = (uint16_t)((esp_timer_get_time() - recording_started) / 1000);
     }
-    thread_link_audio(&report, sizeof(report));
+    if (thread_link_audio(&report, sizeof(report)) != ESP_OK && phase == THREAD_CANCEL && reason)
+    {
+        deferred_report = report;
+        deferred_valid = true;
+    }
 }
 
 _Static_assert(sizeof(mic_packet_t) == 168, "mic packet layout");
@@ -288,7 +304,7 @@ static void capture(void *arg)
         atomic_store(&level, peak > 8192 ? 100 : peak * 100 / 8192);
         if (xQueueSend(audio_queue, &packet, 0) != pdTRUE)
         {
-            outcome = THREAD_MIC_BLE_BUSY;
+            outcome = THREAD_MIC_QUEUE_FULL;
             atomic_store(&queue_peak, AUDIO_QUEUE_FRAMES);
             break;
         }
@@ -337,6 +353,7 @@ bool thread_mic_start(uint32_t id)
     }
     ble_mouse_prepare_audio();
     recording_id = id;
+    recording_started = esp_timer_get_time();
     retries = 0;
     longest_wait = 0;
     frames_sent = 0;

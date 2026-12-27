@@ -11,7 +11,8 @@ typedef enum
     THREAD_MIC_BLE_BUSY = 2,
     THREAD_MIC_LINK_LOST = 3,
     THREAD_MIC_LIMIT = 4,
-    THREAD_MIC_START_ERROR = 5
+    THREAD_MIC_START_ERROR = 5,
+    THREAD_MIC_QUEUE_FULL = 6
 } thread_mic_result_t;
 
 void thread_mic_diagnostics(uint8_t phase, uint8_t reason);

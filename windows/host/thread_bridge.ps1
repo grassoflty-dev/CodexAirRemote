@@ -351,6 +351,14 @@ function Read-BoardDiagnostics($reader)
     $frames = $reader.ReadUInt16()
     $reason = $reader.ReadByte()
     $errors = $reader.ReadByte()
+    $txLength = 0
+    $elapsed = 0
+
+    if ($reader.UnconsumedBufferLength -eq 4)
+    {
+        $txLength = $reader.ReadUInt16()
+        $elapsed = $reader.ReadUInt16()
+    }
 
     if ($rssi -gt 127)
     {
@@ -361,6 +369,7 @@ function Read-BoardDiagnostics($reader)
     $timing = if ($interval) { "$($interval * 1.25) ms" } else { '未知' }
     $detail = "阶段=$phase 电源=$source VSYS=$system mV BAT=$battery mV RSSI=$signal 间隔=$timing 延迟=$latency"
     $detail += " 帧数=$frames 队列峰值=$depth 重试=$retries 最长等待=$wait ms 原因=$reason 错误位=$errors"
+    $detail += " 发送包长=$txLength 字节 录音耗时=$elapsed ms"
     Write-BridgeTrace '板端诊断' $detail
 }
 
@@ -370,7 +379,7 @@ function Receive-Audio($buffer)
     try
     {
         $reader.ByteOrder = 'LittleEndian'
-        if ($reader.UnconsumedBufferLength -eq 24 -and $reader.ReadUInt32() -eq 0x31445241)
+        if ($reader.UnconsumedBufferLength -in 24, 28 -and $reader.ReadUInt32() -eq 0x31445241)
         {
             Read-BoardDiagnostics $reader
 
@@ -936,10 +945,11 @@ function Connect-Board
                         {
                             0 { '普通取消' }
                             1 { '麦克风读取失败' }
-                            2 { '蓝牙发送拥塞或队列失败' }
+                            2 { '蓝牙发送重试超时' }
                             3 { '蓝牙链路不可用' }
                             4 { '录音达到上限' }
                             5 { '麦克风启动失败' }
+                            6 { '音频缓冲已满' }
                             default { '未识别的取消原因' }
                         }
                         Write-BridgeTrace '取消录音' "$reason 帧数=$($recording.next)"
