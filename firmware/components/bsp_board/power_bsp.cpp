@@ -80,6 +80,8 @@ void Custom_PmicRegisterInit(void) {
              axp2101.getALDO3Voltage(), axp2101.isEnableALDO3(),
              axp2101.getALDO4Voltage(), axp2101.isEnableALDO4());
 
+    axp2101.enableSystemVoltageMeasure();
+    axp2101.enableBattVoltageMeasure();
     axp2101.setVbusCurrentLimit(XPOWERS_AXP2101_VBUS_CUR_LIM_2000MA);
 
     if (axp2101.getDC1Voltage() != 3300) axp2101.setDC1Voltage(3300);
@@ -156,3 +158,12 @@ int Axp2101_GetBatteryPercent(void) {
     return percent <= 100 ? (int)percent : -1;
 }
 
+
+
+bool Axp2101_PowerSnapshot(uint16_t *system_mv, uint16_t *battery_mv)
+{
+    *system_mv = axp2101.getSystemVoltage();
+    *battery_mv = axp2101.getBattVoltage();
+
+    return axp2101.isVbusIn();
+}

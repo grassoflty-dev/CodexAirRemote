@@ -14,4 +14,5 @@ void Axp2101_SetAldo3(uint8_t vol);
 /* AXP2101 battery state used by the on-screen battery indicator. */
 bool Axp2101_IsBatteryConnected(void);
 int Axp2101_GetBatteryPercent(void);
+bool Axp2101_PowerSnapshot(uint16_t *system_mv, uint16_t *battery_mv);
 

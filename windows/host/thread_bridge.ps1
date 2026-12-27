@@ -335,12 +335,47 @@ function Clear-Recording
     }
 }
 
+# ARD1 是开发板发来的低频状态通知，记录数值，不保留音频内容。
+function Read-BoardDiagnostics($reader)
+{
+    $phase = $reader.ReadByte()
+    $power = $reader.ReadByte()
+    $rssi = [int]$reader.ReadByte()
+    $depth = $reader.ReadByte()
+    $system = $reader.ReadUInt16()
+    $battery = $reader.ReadUInt16()
+    $interval = $reader.ReadUInt16()
+    $latency = $reader.ReadUInt16()
+    $wait = $reader.ReadUInt16()
+    $retries = $reader.ReadUInt16()
+    $frames = $reader.ReadUInt16()
+    $reason = $reader.ReadByte()
+    $errors = $reader.ReadByte()
+
+    if ($rssi -gt 127)
+    {
+        $rssi -= 256
+    }
+    $source = if ($power -band 2) { 'USB数据' } elseif ($power -band 1) { '外接供电' } else { '电池' }
+    $signal = if ($rssi -eq 127) { '未知' } else { "$rssi dBm" }
+    $timing = if ($interval) { "$($interval * 1.25) ms" } else { '未知' }
+    $detail = "阶段=$phase 电源=$source VSYS=$system mV BAT=$battery mV RSSI=$signal 间隔=$timing 延迟=$latency"
+    $detail += " 帧数=$frames 队列峰值=$depth 重试=$retries 最长等待=$wait ms 原因=$reason 错误位=$errors"
+    Write-BridgeTrace '板端诊断' $detail
+}
+
 function Receive-Audio($buffer)
 {
     $reader = [Windows.Storage.Streams.DataReader,Windows.Storage.Streams,ContentType=WindowsRuntime].GetMethod("FromBuffer").Invoke($null, @($buffer))
     try
     {
         $reader.ByteOrder = 'LittleEndian'
+        if ($reader.UnconsumedBufferLength -eq 24 -and $reader.ReadUInt32() -eq 0x31445241)
+        {
+            Read-BoardDiagnostics $reader
+
+            return $false
+        }
         if ($reader.UnconsumedBufferLength -ne 168)
         {
             return $false

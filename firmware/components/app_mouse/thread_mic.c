@@ -2,6 +2,9 @@
 #include "thread_link.h"
 #include "app_busy.h"
 #include "board.h"
+#include "ble_mouse.h"
+#include "driver/usb_serial_jtag.h"
+#include "freertos/queue.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -11,7 +14,8 @@ enum
 {
     SAMPLES = 320,
     MAX_FRAMES = 3000,
-    AUDIO_RETRY_MS = 60,
+    AUDIO_QUEUE_FRAMES = 16,
+    AUDIO_RETRY_MS = 320,
     AUDIO_RETRY_DELAY_MS = 4
 };
 
@@ -29,6 +33,56 @@ static atomic_bool sending;
 static atomic_uchar result;
 static atomic_uchar level;
 static uint32_t recording_id;
+static QueueHandle_t audio_queue;
+static uint16_t retries;
+static uint16_t longest_wait;
+static uint16_t frames_sent;
+static uint8_t queue_peak;
+static uint8_t error_mask;
+
+typedef struct
+{
+    uint32_t magic;
+    uint8_t phase;
+    uint8_t power;
+    int8_t rssi;
+    uint8_t peak;
+    uint16_t system_mv;
+    uint16_t battery_mv;
+    uint16_t interval;
+    uint16_t latency;
+    uint16_t wait_ms;
+    uint16_t retries;
+    uint16_t frames;
+    uint8_t reason;
+    uint8_t errors;
+} audio_diagnostics_t;
+
+_Static_assert(sizeof(audio_diagnostics_t) == 24, "diagnostics packet layout");
+
+/* ARD1 独立通知只包含数值。USB 未连接时同样能通过 BLE 传给桥接程序。 */
+void thread_mic_diagnostics(uint8_t phase, uint8_t reason)
+{
+    audio_diagnostics_t report = {.magic = 0x31445241, .phase = phase, .reason = reason};
+    bool powered;
+
+    powered = board_power_snapshot(&report.system_mv, &report.battery_mv);
+    report.power = (powered ? 1 : 0) | (usb_serial_jtag_is_connected() ? 2 : 0);
+    ble_mouse_link_stats(&report.rssi, &report.interval, &report.latency);
+    if (phase == THREAD_START)
+    {
+        ble_mouse_sample_rssi();
+    }
+    else if (!atomic_load(&running))
+    {
+        report.peak = queue_peak;
+        report.retries = retries;
+        report.wait_ms = longest_wait;
+        report.frames = frames_sent;
+        report.errors = error_mask;
+    }
+    thread_link_audio(&report, sizeof(report));
+}
 
 _Static_assert(sizeof(mic_packet_t) == 168, "mic packet layout");
 
@@ -87,15 +141,22 @@ static uint8_t encode(int sample, int *predictor, int *index)
     return code;
 }
 
-/* 只重试尚未入队的同一帧，等待上限小于 I2S DMA 缓冲时长。 */
+/* 只重试未入队的同一帧，采集任务在等待期间继续写入有界队列。 */
 static thread_mic_result_t send_frame(mic_packet_t *packet)
 {
-    int64_t deadline = esp_timer_get_time() + AUDIO_RETRY_MS * 1000;
+    int64_t started = esp_timer_get_time();
+    int64_t deadline = started + AUDIO_RETRY_MS * 1000;
+    uint16_t elapsed;
     esp_err_t status;
 
     for (;;)
     {
         status = thread_link_audio(packet, sizeof(*packet));
+        elapsed = (uint16_t)((esp_timer_get_time() - started) / 1000);
+        if (elapsed > longest_wait)
+        {
+            longest_wait = elapsed;
+        }
         if (status == ESP_OK)
         {
             return THREAD_MIC_OK;
@@ -103,6 +164,26 @@ static thread_mic_result_t send_frame(mic_packet_t *packet)
         if (status != ESP_ERR_TIMEOUT && status != ESP_FAIL && status != ESP_ERR_NO_MEM)
         {
             return THREAD_MIC_LINK_LOST;
+        }
+        if (retries == 0)
+        {
+            ble_mouse_sample_rssi();
+        }
+        if (retries < UINT16_MAX)
+        {
+            retries++;
+        }
+        if (status == ESP_ERR_TIMEOUT)
+        {
+            error_mask |= 1;
+        }
+        else if (status == ESP_FAIL)
+        {
+            error_mask |= 2;
+        }
+        else
+        {
+            error_mask |= 4;
         }
         if (atomic_load(&stop) && !atomic_load(&sending))
         {
@@ -116,6 +197,38 @@ static thread_mic_result_t send_frame(mic_packet_t *packet)
     }
 }
 
+/* 零样本包是队列结束标志。仅在用户确认发送且录音完整时向主机发送它。 */
+static void transmit(void *arg)
+{
+    TaskHandle_t producer = (TaskHandle_t)arg;
+    mic_packet_t packet;
+    thread_mic_result_t outcome;
+
+    for (;;)
+    {
+        xQueueReceive(audio_queue, &packet, portMAX_DELAY);
+        if (atomic_load(&result) == THREAD_MIC_OK && (!atomic_load(&stop) || atomic_load(&sending)))
+        {
+            outcome = send_frame(&packet);
+            if (outcome != THREAD_MIC_OK)
+            {
+                atomic_store(&result, outcome);
+                atomic_store(&stop, true);
+            }
+            else if (packet.samples)
+            {
+                frames_sent++;
+            }
+        }
+        if (!packet.samples)
+        {
+            break;
+        }
+    }
+    xTaskNotifyGive(producer);
+    vTaskDelete(NULL);
+}
+
 static void capture(void *arg)
 {
     esp_codec_dev_handle_t mic = board_microphone();
@@ -124,8 +237,16 @@ static void capture(void *arg)
     int predictor = 0;
     int index = 0;
     thread_mic_result_t outcome = THREAD_MIC_OK;
+    UBaseType_t depth;
+    bool worker_started;
 
-    if (!mic || esp_codec_dev_set_in_gain(mic, 25) != ESP_CODEC_DEV_OK)
+    worker_started = xTaskCreate(transmit, "mic_tx", 3072, xTaskGetCurrentTaskHandle(), 5, NULL) == pdPASS;
+    if (!worker_started)
+    {
+        outcome = THREAD_MIC_START_ERROR;
+    }
+
+    if (worker_started && (!mic || esp_codec_dev_set_in_gain(mic, 25) != ESP_CODEC_DEV_OK))
     {
         outcome = THREAD_MIC_READ_ERROR;
     }
@@ -159,19 +280,35 @@ static void capture(void *arg)
             packet.packed[i / 2] = (high << 4) | low;
         }
         atomic_store(&level, peak > 8192 ? 100 : peak * 100 / 8192);
-        outcome = send_frame(&packet);
+        if (xQueueSend(audio_queue, &packet, 0) != pdTRUE)
+        {
+            outcome = THREAD_MIC_BLE_BUSY;
+            queue_peak = AUDIO_QUEUE_FRAMES;
+            break;
+        }
+        depth = uxQueueMessagesWaiting(audio_queue);
+        if (depth > queue_peak)
+        {
+            queue_peak = depth;
+        }
         packet.sequence++;
-    }
-    if (outcome == THREAD_MIC_OK && atomic_load(&sending))
-    {
-        packet.samples = 0;
-        outcome = send_frame(&packet);
     }
     if (outcome == THREAD_MIC_OK && !atomic_load(&stop))
     {
         outcome = THREAD_MIC_LIMIT;
     }
-    atomic_store(&result, outcome);
+    if (outcome != THREAD_MIC_OK)
+    {
+        atomic_store(&result, outcome);
+    }
+    if (worker_started)
+    {
+        packet.samples = 0;
+        xQueueSend(audio_queue, &packet, portMAX_DELAY);
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    }
+    vQueueDelete(audio_queue);
+    audio_queue = NULL;
     app_busy_release(APP_BUSY_VOICE);
     atomic_store(&running, false);
     vTaskDelete(NULL);
@@ -183,7 +320,17 @@ bool thread_mic_start(uint32_t id)
     {
         return false;
     }
+    audio_queue = xQueueCreate(AUDIO_QUEUE_FRAMES, sizeof(mic_packet_t));
+    if (!audio_queue)
+    {
+        return false;
+    }
     recording_id = id;
+    retries = 0;
+    longest_wait = 0;
+    frames_sent = 0;
+    queue_peak = 0;
+    error_mask = 0;
     atomic_store(&level, 0);
     atomic_store(&result, THREAD_MIC_OK);
     atomic_store(&sending, false);
@@ -192,6 +339,8 @@ bool thread_mic_start(uint32_t id)
     app_busy_acquire(APP_BUSY_VOICE);
     if (xTaskCreate(capture, "thread_mic", 5120, NULL, 5, NULL) != pdPASS)
     {
+        vQueueDelete(audio_queue);
+        audio_queue = NULL;
         app_busy_release(APP_BUSY_VOICE);
         atomic_store(&running, false);
 

@@ -162,6 +162,10 @@ static void request_with_reason(uint8_t command, thread_mic_result_t reason)
         lv_obj_set_hidden(meter, true);
         lv_label_set_text_static(header, command == THREAD_SEND ? "正在发送" : "正在取消");
     }
+    if (command == THREAD_START || command == THREAD_SEND || command == THREAD_CANCEL)
+    {
+        thread_mic_diagnostics(command, reason);
+    }
     cancel_reason = reason;
     thread_link_request(command, page, (uint8_t)reason);
 }
@@ -456,7 +460,7 @@ void thread_panel_tick(void)
             request_with_reason(THREAD_CANCEL, outcome);
         }
     }
-    if (overlay && !pending && visible.count && !recording && lv_tick_elaps(refreshed) >= 5000)
+    if (overlay && !detail && !pending && visible.count && !recording && lv_tick_elaps(refreshed) >= 15000)
     {
         request(THREAD_STATUS);
     }

@@ -120,6 +120,9 @@ static atomic_bool hid_started, advertising, releasing;
  * host switch/reconnect logs and to address the link explicitly. */
 static esp_bd_addr_t s_remote_bda;
 static bool s_remote_known;
+static atomic_int s_rssi = 127;
+static atomic_uint s_interval;
+static atomic_uint s_latency;
 static atomic_bool s_reconnect_pending;/* The controller can answer the advertising-enable HCI command with "memory
  * full" right after the HID service is created. Retrying with a short backoff
  * recovers from that transient failure; success is only reported when the
@@ -363,6 +366,23 @@ static void gap_event(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *data
             schedule_adv_retry();
         }
         break;
+    case ESP_GAP_BLE_UPDATE_CONN_PARAMS_EVT:
+        if (data->update_conn_params.status == ESP_BT_STATUS_SUCCESS)
+        {
+            atomic_store(&s_interval, data->update_conn_params.conn_int);
+            atomic_store(&s_latency, data->update_conn_params.latency);
+        }
+        break;
+    case ESP_GAP_BLE_READ_RSSI_COMPLETE_EVT:
+        if (data->read_rssi_cmpl.status == ESP_BT_STATUS_SUCCESS)
+        {
+            atomic_store(&s_rssi, data->read_rssi_cmpl.rssi);
+        }
+        else
+        {
+            atomic_store(&s_rssi, 127);
+        }
+        break;
     case ESP_GAP_BLE_SEC_REQ_EVT:
         esp_ble_gap_security_rsp(data->ble_security.ble_req.bd_addr, true);
         break;
@@ -413,6 +433,9 @@ static void hid_event(void *arg, esp_event_base_t base, int32_t event, void *dat
         break;
     case ESP_HIDD_DISCONNECT_EVENT:
         atomic_store(&linked, false);
+        atomic_store(&s_rssi, 127);
+        atomic_store(&s_interval, 0);
+        atomic_store(&s_latency, 0);
         atomic_store(&advertising, false);
         atomic_store(&reports_ready, false);
         atomic_store(&adv_slow_active, false); /* back to fast advertising */
@@ -626,6 +649,21 @@ esp_err_t ble_mouse_resume(void)
 }
 
 bool ble_mouse_connected(void) { return atomic_load(&linked); }
+
+void ble_mouse_sample_rssi(void)
+{
+    if (ble_mouse_connected() && s_remote_known)
+    {
+        esp_ble_gap_read_rssi(s_remote_bda);
+    }
+}
+
+void ble_mouse_link_stats(int8_t *rssi, uint16_t *interval, uint16_t *latency)
+{
+    *rssi = atomic_load(&s_rssi);
+    *interval = atomic_load(&s_interval);
+    *latency = atomic_load(&s_latency);
+}
 unsigned ble_mouse_generation(void) { return atomic_load(&generation); }
 bool ble_mouse_reports_ready(void) { return atomic_load(&reports_ready); }
 

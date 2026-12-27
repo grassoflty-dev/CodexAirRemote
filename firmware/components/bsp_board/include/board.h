@@ -59,6 +59,7 @@ esp_err_t board_set_brightness(int percent);
 /* AXP2101 battery state; percent is -1 when no battery is attached. */
 bool board_battery_connected(void);
 int board_battery_percent(void);
+bool board_power_snapshot(uint16_t *system_mv, uint16_t *battery_mv);
 
 
 /* Microphone stream handle (16 kHz, stereo, 16 bit). */

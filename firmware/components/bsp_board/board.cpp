@@ -139,6 +139,11 @@ extern "C" int board_battery_percent(void)
     return Axp2101_GetBatteryPercent();
 }
 
+extern "C" bool board_power_snapshot(uint16_t *system_mv, uint16_t *battery_mv)
+{
+    return Axp2101_PowerSnapshot(system_mv, battery_mv);
+}
+
 extern "C" esp_codec_dev_handle_t board_microphone(void)
 {
     return s_codec ? s_codec->microphone() : NULL;
