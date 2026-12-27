@@ -2,7 +2,7 @@
 
 ## Codex 开发版
 
-主页提供 Codex 和无线鼠标两个独立入口。开发板通过加密蓝牙将 ES7210 麦克风的录音送到 Windows。插件 1.5.4 使用 VB-CABLE 虚拟麦克风和 Codex 桌面听写，沿用现有 ChatGPT 登录，无需 API 密钥、本地语音模型或 Python。下方 DSH 安装说明仅适用于此前发布的插件和配套固件。
+主页提供 Codex 和无线鼠标两个独立入口。开发板通过加密蓝牙将 ES7210 麦克风的录音送到 Windows。插件 1.5.5 使用 VB-CABLE 虚拟麦克风和 Codex 桌面听写，沿用现有 ChatGPT 登录，无需 API 密钥、本地语音模型或 Python。下方 DSH 安装说明仅适用于此前发布的插件和配套固件。
 
 ### 桌面插件
 
@@ -16,7 +16,7 @@ https://github.com/grassoflty-dev/CodexAirRemote.git
 
 面板自动启动蓝牙桥接，显示连接状态和 USB 端口。首次配对可点“蓝牙设置”，在 Windows 中选择 Codex Air Remote。关闭面板会收起窗口，右键托盘图标选择“退出 Air Remote”会停止桥接并退出。
 
-也可以直接在本地 Codex 对话中要求检查设备、启停蓝牙桥接、校时、配网、备份或烧录。Wi-Fi 密码只在本机窗口填写，烧录须在本机确认。[对话工具和使用示例](plugins/codex-airremote/README.md#在对话中操作)
+也可以直接在本地 Codex 对话中要求检查设备、启停蓝牙桥接、校时、备份或烧录。开发板通过蓝牙连接电脑，语音转写需要电脑联网。烧录须在本机确认。[对话工具和使用示例](plugins/codex-airremote/README.md#在对话中操作)
 
 使用面板的“同步时间”写入当前 UTC 时间和所选显示时区。已安装相同分区表的 C6 开发板可通过“烧录固件”更新。确认后，插件会先备份 NVS 并校验分区表，只写应用分区，最后校验固件、NVS 和启动状态。备份留在本机的 `%LOCALAPPDATA%\CodexAirRemote`。首次安装或布局不同请参照[固件指南](firmware/README.md#烧录)。
 

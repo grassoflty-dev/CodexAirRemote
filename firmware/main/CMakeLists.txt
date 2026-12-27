@@ -12,10 +12,6 @@ idf_component_register(
         esp_hid
         bt
         nvs_flash
-        esp_wifi
-        esp_netif
-        esp_https_server
-        esp_http_server
         mbedtls
         spi_flash
         esp_hw_support

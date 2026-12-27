@@ -1,6 +1,6 @@
 # Codex Air Remote 设备面板
 
-适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.4 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.1 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
+适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.5 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.2 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
 
 ## 使用
 
@@ -31,17 +31,16 @@
 | 启动蓝牙桥接 | `bridge_control` | 启停桥接或打开 Windows 蓝牙设置 |
 | 把开发板时间同步到北京时间 | `sync_clock` | 同步 UTC 时间及显示时区，UTC+8 对应 480 分钟 |
 | 备份开发板 NVS | `backup_nvs` | 备份到本机并校验 |
-| 给开发板配置 Wi-Fi | `configure_wifi` | 在本机窗口填写名称和密码，经 USB 保存 |
 | 烧录内置固件 | `flash_firmware` | 确认设备后备份 NVS、检查分区表、更新应用并校验 |
 
-Wi-Fi 密码只在本机窗口填写。网络名和密码按 UTF-8 编码，分别限 1 至 32 字节和 8 至 63 字节。插件以小写十六进制传输，保留原始大小写。写入成功表示配置已保存到开发板。当前 Codex 固件通过蓝牙传输会话和录音。烧录时请在本机确认。用户取消或校验失败时停止操作。
+开发板通过蓝牙传输会话和录音，USB 用于校时、备份和烧录。语音转写需要电脑联网。开发板无需配网，升级固件时保留已有的 NVS 数据。烧录时请在本机确认。用户取消或校验失败时停止操作。
 
 ## 维护者打包
 
 在仓库根目录使用 ESP-IDF 5.5.5 构建，并运行以下命令。发布时保留完整插件目录及 `host/runtime`，并附上仓库的 `.agents/plugins/marketplace.json`。运行时目录由打包脚本生成并随 Git 仓库分发。安装时无需执行构建或打包脚本。
 
 ```powershell
-idf.py -C firmware "-DPROJECT_VER=1.4.1" build
+idf.py -C firmware "-DPROJECT_VER=1.4.2" build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremote\pack.ps1
 ```
 
@@ -49,6 +48,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremot
 
 ## 内置文件
 
-- 固件版本为 `1.4.1`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
+- 固件版本为 `1.4.2`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
 - `host/runtime/manifest.json` 记录每个运行文件的 SHA-256。Git 保留原始字节，确保跨电脑校验一致。
 - 烧录工具采用乐鑫发布的 [Windows x64 esptool 5.4.0](https://github.com/espressif/esptool/releases/tag/v5.4.0)，[源码](https://github.com/espressif/esptool/tree/v5.4.0)和[许可证](host/runtime/LICENSE)可查阅。

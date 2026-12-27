@@ -20,7 +20,7 @@ $actionTool = @{
     inputSchema = @{
         type = 'object'
         properties = @{
-            action = @{type = 'string'; enum = @('scan', 'start', 'stop', 'pair', 'sync', 'backup', 'prepare', 'flash', 'wifi')}
+            action = @{type = 'string'; enum = @('scan', 'start', 'stop', 'pair', 'sync', 'backup', 'prepare', 'flash')}
             port = @{type = 'string'; pattern = '^COM[0-9]+$'}
             zone = @{type = 'integer'; minimum = -720; maximum = 840}
             token = @{type = 'string'}
@@ -61,14 +61,6 @@ $deviceTools = @(
         name = 'backup_nvs'; description = '备份开发板 NVS 到本机并校验，返回保存位置。备份可能包含凭据，禁止读取或上传其内容。'
         inputSchema = @{type = 'object'; properties = @{port = $usbPortSchema}; additionalProperties = $false}
         annotations = @{readOnlyHint = $false; destructiveHint = $false; openWorldHint = $false}
-    }
-    @{
-        name = 'configure_wifi'; description = '通过 USB 保存开发板 Wi-Fi 配置。仅在本机窗口输入密码，禁止在对话或工具参数中提供密码。不会改变电脑网络。'
-        inputSchema = @{
-            type = 'object'; additionalProperties = $false
-            properties = @{port = $usbPortSchema; ssid = @{type = 'string'; maxLength = 32; description = '可选 Wi-Fi 名称。'}}
-        }
-        annotations = @{readOnlyHint = $false; destructiveHint = $true; openWorldHint = $false}
     }
     @{
         name = 'flash_firmware'; description = '仅在用户明确要求烧录时使用。须在本机确认，先备份 NVS 并校验分区表，再烧录内置 C6 应用镜像并校验。'
@@ -164,11 +156,6 @@ function Invoke-ConversationTool($params)
         {
             $request.action = 'backup'
         }
-        'configure_wifi'
-        {
-            $request.action = 'wifi'
-            $request.ssid = $inputArgs.ssid
-        }
         'flash_firmware'
         {
             $request.action = 'prepare'
@@ -240,7 +227,7 @@ function Invoke-Request($request)
             return @{
                 protocolVersion = $request.params.protocolVersion
                 capabilities = @{tools = @{}; resources = @{}}
-                serverInfo = @{name = 'codex-airremote'; version = '1.5.4'}
+                serverInfo = @{name = 'codex-airremote'; version = '1.5.5'}
             }
         }
         'ping' { return @{} }

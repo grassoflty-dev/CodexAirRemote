@@ -93,7 +93,6 @@ function Invoke-PanelAction([string] $action, [string] $token = '')
         stop = '正在停止桥接…'
         pair = '正在打开 Windows 蓝牙设置…'
         sync = '正在同步时间和时区…'
-        wifi = '请在本机窗口填写 Wi-Fi 信息。'
         prepare = '正在核对设备和固件…'
         backup = '正在备份并校验 NVS…'
         flash = '正在备份、烧录和校验。请保持 USB 连接。'
@@ -249,7 +248,6 @@ function Initialize-Panel
     $zone.Increment = 15
     $zone.Value = [int][DateTimeOffset]::Now.Offset.TotalMinutes
     $form.Controls.Add($zone)
-    $wifi = New-Button 'Wi-Fi 配置' 240 14 101 'wifi'
     $scan = New-Button '扫描设备' 350 14 106 'scan'
     $pair = New-Button '蓝牙设置' 214 114 112 'pair'
     $script:toggle = New-Button '启动桥接' 344 114 112 'start'
@@ -259,8 +257,8 @@ function Initialize-Panel
     $flash.BackColor = $accent
     $flash.ForeColor = $white
     $driver = New-Button '配置语音' 344 366 112 'voice'
-    $script:buttons = @($scan, $pair, $toggle, $sync, $backup, $flash, $wifi, $driver)
-    $script:usbButtons = @($sync, $backup, $flash, $wifi)
+    $script:buttons = @($scan, $pair, $toggle, $sync, $backup, $flash, $driver)
+    $script:usbButtons = @($sync, $backup, $flash)
     $mic = New-Label '开发板麦克风' 24 367 170
     $vendor = [Windows.Forms.LinkLabel]::new()
     $vendor.Text = 'VB-Audio 官网'

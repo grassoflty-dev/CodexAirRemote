@@ -34,7 +34,6 @@
   <header>
     <div><h1>Codex Air Remote</h1><small>ESP32-C6-Touch-AMOLED-2.16</small></div>
     <div class="actions">
-      <button data-action="wifi" data-usb>Wi-Fi 配置</button>
       <button data-action="scan">扫描设备</button>
     </div>
   </header>
@@ -165,7 +164,7 @@ async function action(name)
   }
   busy = true;
   enable();
-  message({wifi: '请在本机窗口填写 Wi-Fi 信息。', flash: '正在备份、烧录和校验，请保持 USB 连接。', backup: '正在备份并校验 NVS。'}[name] || '');
+  message({flash: '正在备份、烧录和校验，请保持 USB 连接。', backup: '正在备份并校验 NVS。'}[name] || '');
   try
   {
     const result = await rpc('tools/call', {name: 'device_action', arguments: args});

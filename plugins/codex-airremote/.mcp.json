@@ -7,8 +7,7 @@
       "startup_timeout_sec": 30,
       "tool_timeout_sec": 360,
       "tools": {
-        "flash_firmware": {"approval_mode": "prompt"},
-        "configure_wifi": {"approval_mode": "prompt"}
+        "flash_firmware": {"approval_mode": "prompt"}
       }
     }
   }

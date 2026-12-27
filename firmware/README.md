@@ -13,7 +13,7 @@
 | 电源 | AXP2101（`0x34`），支持电池检测、充电配置和 ALDO3 面板电源 |
 | 音频 | ES8311 扬声器 + ES7210 麦克风，I2S TDM，16 kHz 立体声 |
 | 传感器 | QMI8658 六轴 IMU（加速度计 + 陀螺仪） |
-| USB | 原生 USB-Serial/JTAG，VID:PID `303A:1001`，同时作为控制台和配网通道 |
+| USB | 原生 USB-Serial/JTAG，VID:PID `303A:1001`，用于日志、设备识别、校时及烧录 |
 | 按键 | 无硬件复位键 |
 
 ## 目录
@@ -31,7 +31,7 @@
 | `Build.ps1` | 激活 ESP-IDF → 准备配对材料 → `idf.py build` → 生成发布清单 |
 | `Idf.ps1` | 复用激活逻辑的 `idf.py` 包装，供 menuconfig/monitor/fullclean 使用 |
 | `partitions.csv` | 16 MB Flash 分区表 |
-| `sdkconfig.defaults` | 目标、Flash、控制台、蓝牙、Wi-Fi、LVGL 默认配置 |
+| `sdkconfig.defaults` | 目标、Flash、控制台、蓝牙、LVGL 默认配置 |
 | `CMakeLists.txt` | `set(IDF_TARGET "esp32c6")` |
 | `build/` | 构建产物（忽略，不提交） |
 | `managed_components/` | 托管组件缓存（忽略，不提交） |
@@ -80,7 +80,7 @@ VS Code 中打开 `firmware` 根后可用任务：
 | `build/codex_air_remote.bin` | `0x200000` |
 | `build/flasher_args.json` | ESP-IDF 生成的分段布局，供插件打包工具校验 |
 
-`build/` 是本机构建缓存，不作为发布包。经校验的分发产物位于[插件固件目录](../plugins/dsh-airremote/firmware/)。
+`build/` 是本机构建缓存，不作为发布包。Codex 插件的固件位于[插件运行目录](../plugins/codex-airremote/host/runtime/)，旧版 DSH 镜像保存在[历史发布目录](../plugins/dsh-airremote/firmware/)。
 
 ## 烧录
 
@@ -107,7 +107,7 @@ idf.py -C firmware -p $port app-flash
 | 名称 | 类型 | 偏移 | 大小 | 用途 |
 | --- | --- | --- | --- | --- |
 | `nvsfactory` | data/nvs | `0x9000` | 200 KB | 原厂 NVS 数据区 |
-| `nvs` | data/nvs | `0x3B000` | 840 KB | 应用 NVS（Wi-Fi 配置等） |
+| `nvs` | data/nvs | `0x3B000` | 840 KB | 应用 NVS（蓝牙配对、时区等） |
 | `otadata` | data/ota | `0x10D000` | 8 KB | OTA 选择数据 |
 | `phy_init` | data/phy | `0x10F000` | 4 KB | RF 校准数据 |
 | `model` | data/spiffs | `0x110000` | 960 KB | 模型/资源预留 |
@@ -116,25 +116,24 @@ idf.py -C firmware -p $port app-flash
 
 应用只使用 `factory` 分区，当前没有启用 OTA 升级；`otadata` 仍按固定地址写入初始数据，以匹配 Windows 烧录脚本的布局检查。
 
-## USB 控制台与配网
+## USB 控制台与校时
 
-板端把原生 USB-Serial/JTAG 同时用作日志控制台和配网通道（`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`），默认 115200 波特率、8N1。
+板端把原生 USB-Serial/JTAG 用于日志输出和设备控制（`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`），默认 115200 波特率、8N1。
 
 ### 命令
 
 | 命令 | 响应 | 说明 |
 | --- | --- | --- |
 | `AR1?` | `AR1 READY <flags> <12 位 hex MAC>` | 查询就绪状态与蓝牙 MAC；板级初始化完成后才响应 |
-| `AR1W <ssid hex> <password hex>` | `AR1 WIFI OK` / `AR1 WIFI INVALID` / `AR1 WIFI STORE FAILED` | 把 Wi-Fi 配置写入 NVS |
 | `AR1T <unix 秒>` | `AR1T OK <unix>` / `AR1T ERR` | 设置板端时间：把 **UTC** 写入 PCF85063A（掉电保持）并同步系统时钟；屏幕立即刷新 |
 | `AR1Z <分钟>` | `AR1Z OK <分钟>` / `AR1Z ERR` | 设置**显示时区**（东为正，-720…+840，如 `480`=UTC+8、`540`=UTC+9、`0`=UTC），写入 NVS 持久化 |
 
-**发布镜像只含上面四条命令**（`AR1?` / `AR1W` / `AR1T` / `AR1Z`）。下面三条调试命令已从发布镜像移除，
+上表列出 Codex 插件使用的三个串口命令。下面三条调试命令已从发布镜像移除，
 响应说明仅作历史保留，烧进板子的镜像对它们不作任何回应：
 
 | 已移除的命令 | 原响应 | 原用途 |
 | --- | --- | --- |
-| `AR1V` | `AR1 VOICE STARTED` / `AR1 VOICE BUSY` | **已从发布镜像移除**：经 USB 启动一次语音会话，供无头实测使用；触发语音请直接点屏幕上的 Voice |
+| `AR1V` | `AR1 VOICE STARTED` / `AR1 VOICE BUSY` | **已从发布镜像移除**：经 USB 启动一次语音会话，供无头实测使用；当前版本在 Codex 会话页点击“语音输入” |
 | `AR1S` / `AR1S TAP` | `AR1 STANDBY <0\|1>` / `AR1 STANDBY TAP` | **已从发布镜像移除**：查询是否停在待机页 / 播放一次「输入设备按下」，验证待机唤醒用 |
 | `AR1B GYRO` / `AR1B VOICE` | `AR1 BUTTON GYRO` / `AR1 BUTTON VOICE` | **已从发布镜像移除**：播放一次对应按钮的点击，用于无手操作时触发陀螺仪（含校准弹窗）或语音会话 |
 
@@ -145,18 +144,18 @@ idf.py -C firmware -p $port app-flash
 - **RTC 存的是 UTC**：`AR1T` 写入什么就是什么，不做任何时区换算。屏幕显示 = RTC 里的 UTC + `AR1Z` 偏移（默认 `480` = UTC+8，存于 NVS namespace `airremote_time`、key `tz_min`）。**换时区只需重发 `AR1Z`，不用重发时间**；反过来说，改时区偏移不会改变已经写进 RTC 的绝对时间。
 - `AR1T` 参数是无符号十进制、范围 2024–2099（之外回 `AR1T ERR`）；`AR1Z` 是全范围 -720…+840 的有符号十进制（越界回 `AR1Z ERR`）。
 - 时区换算只在 `components/rtc_board/rtc_board.c` 一处（默认值 `RTC_TZ_DEFAULT_MIN`，读回偏移 `s_tz_minutes`）；系统时钟 `time()` 始终是 UTC。
-- SSID 和密码都用十六进制表示，按字节编码；SSID 1–32 字节，密码 8–63 字节。密码可传 `-` 表示空（开放网络）。
 - 命令以 `\n` 结尾，`\r` 会被忽略；单行上限 219 字节。
-- 配置保存在 NVS namespace `airremote`、key `wifi`，内容为 `wifi_sta_config_t`；重新配网会覆盖。
-- Windows 的 `flash.py` 会反复发送 `AR1?` 直到收到 `AR1 READY 7 ...`，因此烧录后必须保证 IMU、BLE、语音三路都初始化成功。
+- Codex 插件通过 `AR1?` 检查启动状态。烧录后应收到 `AR1 READY 7 ...`，表示 IMU、BLE 和麦克风均已就绪。
 
-配网信息用于旧版 Wi-Fi 语音。Codex 开发版通过 BLE 传输音频。
+固件 1.4.2 移除了 USB 配网命令。开发板通过 BLE 传输音频和会话信息，电脑联网完成语音转写。
 
 ## Codex 开发版运行时
 
-设备启动后初始化 NVS、USB、I2C、RTC、IMU、音频、显示和 BLE，再创建界面。主页有 Codex 和 Mouse 两个入口。Codex 页通过 `thread_link.c` 交换会话请求及标题图像，`thread_mic.c` 采集 ES7210 录音。鼠标页由 `air_mouse.c` 和 `ble_mouse.c` 处理移动与点击。设置和待机由 `app_ui` 管理。
+设备启动后初始化 NVS、USB、I2C、RTC、IMU、音频、显示和 BLE，再创建界面。主页有 Codex 和无线鼠标两个入口。Codex 页通过 `thread_link.c` 交换会话请求及标题图像，`thread_mic.c` 采集 ES7210 录音。鼠标页由 `air_mouse.c` 和 `ble_mouse.c` 处理移动与点击。设置和待机由 `app_ui` 管理。
 
-## 以下为旧版固件运行记录
+## 旧版固件运行记录
+
+以下历史记录适用于旧版 DSH 固件。当前 Codex 工程已移除旧版 Wi-Fi 语音模块。
 
 `app_main` 的初始化顺序（受 512 KB 无 PSRAM 约束，顺序不能随意调整）：
 
@@ -226,7 +225,7 @@ idf.py -C firmware -p $port app-flash
   `RELEASED` 或 `PRESS_LOST`）；`air_mouse.c` 每约 2 s 对账一次按键状态，防止事件丢失造成卡键。
 - 灵敏度、死区、X/Y 方向集中在 `main/air_mouse.c` 顶部常量；修改后需重新编译固件。
 
-## 语音链路
+## 旧版 Wi-Fi 语音链路
 
 1. 点 Voice 后 `voice_task` 读取 NVS 中的 Wi-Fi 配置，`esp_wifi_start` 后最多重连 2 次、每次等待 25 秒获取 IP。
 2. 启动 WSS 服务（端口 47683，证书和私钥来自固件内嵌；**只启用 TLS 1.2**，PC 端必须同样锁定 TLS 1.2）并打开 UDP 47682 发现套接字。
@@ -244,7 +243,7 @@ idf.py -C firmware -p $port app-flash
 
 超时：发现/建立连接 20 秒，等待 `CAPTURE` 20 秒，结束后识别阶段 110 秒；连接中断、PC 服务未运行、Wi-Fi 不可用、麦克风错误都会映射到屏幕状态文字。语音会话期间会释放 Bluedroid（约 +52 KB 内部堆），结束后关闭 Wi-Fi/HTTPS 并恢复 BLE，下次点 Voice 重新开始。
 
-## 内存约束
+## 旧版内存约束
 
 C6 没有 PSRAM，所有缓冲都在 512 KB 内部 SRAM 中，是整个移植最紧的资源：
 
@@ -263,7 +262,7 @@ C6 没有 PSRAM，所有缓冲都在 512 KB 内部 SRAM 中，是整个移植最
 启动日志会打印 `heap after <阶段> free=... min=...`；出现内存不足时优先降低语音缓冲、LVGL 缓冲高度或字体数量，而不是增大栈。
 Wi-Fi 与 BLE 交替使用是本项目在 512 KB 无 PSRAM 下的核心约束：鼠标模式只开 BLE，语音模式释放 BLE 换 Wi-Fi/TLS，两者不要同时常驻。
 
-## 已知问题与待办
+## 旧版语音问题记录
 
 ### 语音会话起不来（尚未修复）
 
@@ -287,8 +286,7 @@ BLE 起来后内部堆碎片化，16 KB 连续块拿不到，`audio_open()` 直�
 
 `components/app_ui/app_ui.h` 的 `APP_UI_STANDBY_TEST_HOOK` 已固定为 **0**，发布镜像不含
 `AR1S` / `AR1S TAP` / `AR1B GYRO|VOICE` 这三个临时调试命令；`AR1V` 的串口触发分支也已从
-`components/app_provision/provision.c` 删除。发布镜像只保留 `AR1?` / `AR1W` / `AR1T` / `AR1Z`
-四条命令（见「USB 控制台与配网」命令表）。
+`components/app_provision/provision.c` 删除。当前的串口命令见「USB 控制台与校时」。
 
 ## 常见问题
 
@@ -301,15 +299,13 @@ BLE 起来后内部堆碎片化，16 KB 连续块拿不到，`audio_open()` 直�
 | 烧录时报不是 16 MB Flash | 确认板子型号是 ESP32-C6-Touch-AMOLED-2.16；不是同款不要写入 |
 | 烧录后黑屏 | 查看串口日志是否有 `BSP could not start the panel and touch`；检查 AXP2101 与 ALDO3 供电，必要时重新上电 |
 | 触摸方向或位置不对 | 调整 `components/bsp_port/display_bsp.cpp` 中 `swap_xy`、`mirror_x`、`mirror_y`（当前为 `1/0/1`），重新编译 |
-| 录音无声或只有单声道 | ES7210 的 TDM 通道顺序可能与下混假设不同，检查 `voice.c` 的左右声道选择与增益 |
+| 录音无声或只有单声道 | ES7210 的 TDM 通道顺序可能与下混假设不同，检查 `thread_mic.c` 的左右声道选择与增益 |
 | 亮度调节无效果 | SH8601 使用 `0x51` 命令写亮度；若面板不响应，可改用初始化命令中的亮度寄存器或固定值 |
-| Windows 提示 `AR1 READY 0` 或硬件初始化错误 | BSP、IMU、BLE 或语音至少一路初始化失败；看串口日志中的 `AIRREMOTE UI READY; IMU=? BLE=? VOICE=? PMIC=?` |
-| 蓝牙搜不到或配对失败 | 先看串口是否有 `BLE HID started` + `BLE advertising started`：缺前者说明 GATTS 回调未注册（见上文「蓝牙 HID 鼠标」），缺后者看 `Advertise: ...` 错误；出现 `HID start event missing, advertising anyway` 说明走了兜底。板子在语音会话期间会释放 BLE，此时搜不到是正常的 |
-| 光标能连上但不移动 | 看屏幕是否 `Mouse active`（校准完成）、板端是否 `BLE host connected`；用 `firmware/build/mouse_probe.py` 观察 Windows 侧光标与按键 |
+| Windows 提示 `AR1 READY 0` 或硬件初始化错误 | BSP、IMU、BLE 或语音至少一路初始化失败；看串口日志中的 `AIRREMOTE UI READY; IMU=? BLE=? MIC=? PMIC=?` |
+| 蓝牙搜不到或配对失败 | 先看串口是否有 `BLE HID started` + `BLE advertising started`：缺前者说明 GATTS 回调未注册（见上文「蓝牙 HID 鼠标」），缺后者看 `Advertise: ...` 错误；出现 `HID start event missing, advertising anyway` 说明走了兜底。当前固件录音期间保持 BLE 连接 |
+| 光标能连上但不移动 | 看屏幕是否显示“鼠标已开启”（校准完成）、板端是否 `BLE host connected`；用 `firmware/build/mouse_probe.py` 观察 Windows 侧光标与按键 |
 | A/B 卡键 | 板端 `air_mouse.c` 每约 2 s 对账按键状态；若仍卡住，检查 BLE 是否断开（断开会复位按键并重发释放报告） |
-| Voice 显示 `PC companion unavailable` | Windows 服务未运行、防火墙拦截、两端不在同一网段，或热点未开启；先启动辅助程序服务 |
-| Voice 显示 `Wi-Fi unavailable` | NVS 中没有有效配置；重新运行「只重新配网」 |
-| 长时间录音后断流 | 检查内部堆余量与 Wi-Fi 信号；16 KB 缓冲约 0.5 秒，PC 端拉取过慢会触发 `PCM buffer full` → `Audio connection lost`；确认会话期间没有回到 modem sleep |
+| 听写失败 | 检查蓝牙桥接、VB-CABLE 和 Codex 麦克风设置，查看托盘面板的错误提示 |
 
 ## 安全
 
