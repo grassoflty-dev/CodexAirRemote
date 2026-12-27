@@ -1,6 +1,6 @@
 # Codex Air Remote 设备面板
 
-适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.8 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.3 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
+适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.9 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.3 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
 
 ## 使用
 

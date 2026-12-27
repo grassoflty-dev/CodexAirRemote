@@ -12,6 +12,7 @@ $menu = $null
 $form = $null
 $port = $null
 $operation = ''
+$queuedAction = ''
 $exitRequested = $false
 $lastStatus = ''
 $voiceReady = $false
@@ -88,7 +89,6 @@ function Invoke-PanelAction([string] $action, [string] $token = '')
     $answer = $null
     $messages = @{
         voice = '正在下载并校验 VB-CABLE。请在 Windows 提示时授权，然后点击 Install Driver。'
-        scan = '正在扫描设备…'
         start = '正在启动桥接…'
         stop = '正在停止桥接…'
         connect = '正在连接开发板，首次配对请按 Windows 提示确认。'
@@ -100,6 +100,11 @@ function Invoke-PanelAction([string] $action, [string] $token = '')
 
     if ($task)
     {
+        if ($operation -eq 'scan' -and $action -ne 'scan' -and !$queuedAction)
+        {
+            $script:queuedAction = $action
+        }
+
         return
     }
     if ($action -eq 'voice')
@@ -120,12 +125,12 @@ function Invoke-PanelAction([string] $action, [string] $token = '')
         }
     }
     $script:operation = $action
-    if ($action -ne 'scan' -or !$port)
+    if ($action -ne 'scan')
     {
         $feedback.Text = $messages[$action]
+        $feedback.ForeColor = $muted
+        Set-Busy $true
     }
-    $feedback.ForeColor = $muted
-    Set-Busy $true
     $worker.Commands.Clear()
     if ($action -eq 'voice')
     {
@@ -156,16 +161,23 @@ function Update-Panel($status)
     {
         $script:voiceNotice = ''
     }
-    $tray.Text = "Air Remote · $($bridgeState.Text)"
+    $trayText = "Air Remote · $($bridgeState.Text)"
+    if ($tray.Text -ne $trayText)
+    {
+        $tray.Text = $trayText
+    }
     if ($status.message)
     {
         $script:lastStatus = $status.message
     }
-    $feedback.Text = $lastStatus
     if ($status.voice -and !$status.message)
     {
         $feedback.Text = if ($voiceNotice) { $voiceNotice } else { $status.voice }
         $feedback.ForeColor = $muted
+    }
+    else
+    {
+        $feedback.Text = $lastStatus
     }
 }
 
@@ -210,7 +222,29 @@ function Complete-Action
     {
         $script:task = $null
         $worker.Streams.ClearStreams()
-        Set-Busy $false
+        if ($operation -eq 'scan')
+        {
+            foreach ($item in $usbButtons)
+            {
+                $item.Enabled = [bool]$port
+            }
+        }
+        else
+        {
+            Set-Busy $false
+        }
+    }
+    if ($queuedAction)
+    {
+        $action = $queuedAction
+
+        $script:queuedAction = ''
+        if (!$exitRequested)
+        {
+            Invoke-PanelAction $action
+        }
+
+        return
     }
     if ($operation -eq 'prepare' -and $result -and $result[0].token -and !$exitRequested)
     {
