@@ -1,13 +1,13 @@
 # Codex Air Remote 设备面板
 
-适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.5 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.2 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
+适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.6 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.2 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
 
 ## 使用
 
 1. 在 Codex 桌面版“插件”中添加 Git 插件源 `https://github.com/grassoflty-dev/CodexAirRemote.git`。选中 Air Remote，安装 Codex Air Remote。已打开本仓库时可直接使用项目插件源。
 2. Codex 加载插件服务后，单击 Windows 通知区域的绿色 Air Remote 图标。若未看到图标，请展开隐藏图标。首次安装后仍未出现时，重新启动 Codex 桌面版。
 3. 托盘自动启动桥接，关闭窗口会收起面板。通过面板可以启停桥接，右键托盘图标选择“退出 Air Remote”可关闭托盘和桥接。退出桌面版时托盘也会结束。
-4. 使用蓝牙设置完成首次配对。连接 USB 后可扫描设备、校时和备份。固件更新需要再次确认，目标限于兼容布局的 C6 设备。
+4. 首次连接时打开电脑蓝牙，用 USB 数据线连接开发板，点击“连接开发板”。插件核对板端地址后发起配对，按 Windows 提示确认。已配对的开发板可直接点击重连，无需 USB。若另一台电脑仍占用连接，请先让开发板离开它的蓝牙范围。连接 USB 后可扫描设备、校时和备份。固件更新需要再次确认，目标限于兼容布局的 C6 设备。
 5. NVS 备份保存在本机 `%LOCALAPPDATA%\CodexAirRemote`，其中含设备配置及凭据。
 
 ## 会话阅读
@@ -28,7 +28,7 @@
 | 说法 | 工具 | 操作 |
 | --- | --- | --- |
 | 检查 Air Remote 的连接状态 | `device_status` | 查询 USB 端口、蓝牙桥接、内置固件和电脑时区 |
-| 启动蓝牙桥接 | `bridge_control` | 启停桥接或打开 Windows 蓝牙设置 |
+| 连接开发板 | `bridge_control` | `connect` 配对或重连，`start` 和 `stop` 启停桥接，`pair` 打开 Windows 蓝牙设置 |
 | 把开发板时间同步到北京时间 | `sync_clock` | 同步 UTC 时间及显示时区，UTC+8 对应 480 分钟 |
 | 备份开发板 NVS | `backup_nvs` | 备份到本机并校验 |
 | 烧录内置固件 | `flash_firmware` | 确认设备后备份 NVS、检查分区表、更新应用并校验 |

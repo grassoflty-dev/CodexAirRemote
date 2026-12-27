@@ -91,7 +91,7 @@ function Invoke-PanelAction([string] $action, [string] $token = '')
         scan = '正在扫描设备…'
         start = '正在启动桥接…'
         stop = '正在停止桥接…'
-        pair = '正在打开 Windows 蓝牙设置…'
+        connect = '正在连接开发板，首次配对请按 Windows 提示确认。'
         sync = '正在同步时间和时区…'
         prepare = '正在核对设备和固件…'
         backup = '正在备份并校验 NVS…'
@@ -249,7 +249,7 @@ function Initialize-Panel
     $zone.Value = [int][DateTimeOffset]::Now.Offset.TotalMinutes
     $form.Controls.Add($zone)
     $scan = New-Button '扫描设备' 350 14 106 'scan'
-    $pair = New-Button '蓝牙设置' 214 114 112 'pair'
+    $connect = New-Button '连接开发板' 214 114 112 'connect'
     $script:toggle = New-Button '启动桥接' 344 114 112 'start'
     $sync = New-Button '同步时间' 344 217 112 'sync'
     $backup = New-Button '备份 NVS' 214 298 112 'backup'
@@ -257,7 +257,7 @@ function Initialize-Panel
     $flash.BackColor = $accent
     $flash.ForeColor = $white
     $driver = New-Button '配置语音' 344 366 112 'voice'
-    $script:buttons = @($scan, $pair, $toggle, $sync, $backup, $flash, $driver)
+    $script:buttons = @($scan, $connect, $toggle, $sync, $backup, $flash, $driver)
     $script:usbButtons = @($sync, $backup, $flash)
     $mic = New-Label '开发板麦克风' 24 367 170
     $vendor = [Windows.Forms.LinkLabel]::new()
@@ -345,6 +345,8 @@ try
     $menu = [Windows.Forms.ContextMenuStrip]::new()
     $openItem = $menu.Items.Add('打开设备面板')
     $openItem.Add_Click({ Show-Panel })
+    $settings = $menu.Items.Add('Windows 蓝牙设置')
+    $settings.Add_Click({ Start-Process 'ms-settings:bluetooth' })
     $exitItem = $menu.Items.Add('退出 Air Remote')
     $exitItem.Add_Click({ $script:exitRequested = $true })
     $tray.ContextMenuStrip = $menu

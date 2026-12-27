@@ -20,7 +20,7 @@ $actionTool = @{
     inputSchema = @{
         type = 'object'
         properties = @{
-            action = @{type = 'string'; enum = @('scan', 'start', 'stop', 'pair', 'sync', 'backup', 'prepare', 'flash')}
+            action = @{type = 'string'; enum = @('scan', 'start', 'stop', 'pair', 'connect', 'sync', 'backup', 'prepare', 'flash')}
             port = @{type = 'string'; pattern = '^COM[0-9]+$'}
             zone = @{type = 'integer'; minimum = -720; maximum = 840}
             token = @{type = 'string'}
@@ -39,10 +39,10 @@ $deviceTools = @(
         annotations = @{readOnlyHint = $true; destructiveHint = $false; openWorldHint = $false}
     }
     @{
-        name = 'bridge_control'; description = '按用户要求启动或停止 Air Remote 蓝牙桥接，或打开 Windows 蓝牙配对设置。'
+        name = 'bridge_control'; description = '按用户要求连接开发板、启停蓝牙桥接或打开 Windows 蓝牙设置。首次连接需要 USB 数据线。'
         inputSchema = @{
             type = 'object'; additionalProperties = $false; required = @('action')
-            properties = @{action = @{type = 'string'; enum = @('start', 'stop', 'pair')}}
+            properties = @{action = @{type = 'string'; enum = @('start', 'stop', 'pair', 'connect')}}
         }
         annotations = @{readOnlyHint = $false; destructiveHint = $false; openWorldHint = $false}
     }
@@ -122,9 +122,9 @@ function Invoke-ConversationTool($params)
     }
     if ($params.name -eq 'bridge_control')
     {
-        if ($inputArgs.action -notin 'start', 'stop', 'pair')
+        if ($inputArgs.action -notin 'start', 'stop', 'pair', 'connect')
         {
-            throw '请选择启动、停止或打开蓝牙设置。'
+            throw '请选择连接开发板、启动、停止或打开蓝牙设置。'
         }
 
         return Invoke-Action @{action = $inputArgs.action}
@@ -227,7 +227,7 @@ function Invoke-Request($request)
             return @{
                 protocolVersion = $request.params.protocolVersion
                 capabilities = @{tools = @{}; resources = @{}}
-                serverInfo = @{name = 'codex-airremote'; version = '1.5.5'}
+                serverInfo = @{name = 'codex-airremote'; version = '1.5.6'}
             }
         }
         'ping' { return @{} }

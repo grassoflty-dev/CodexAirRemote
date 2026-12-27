@@ -22,6 +22,11 @@ function Invoke-DeviceAction($argsIn)
         'start' { Start-Bridge }
         'stop' { Stop-Bridge }
         'pair' { Start-Process 'ms-settings:bluetooth' }
+        'connect'
+        {
+            . (Join-Path $runtime 'ble_device.ps1')
+            $message = Connect-AirRemote
+        }
         'sync'
         {
             $zone = [int]$argsIn.zone
@@ -71,7 +76,7 @@ function Invoke-DeviceAction($argsIn)
 
 function Invoke-Action($argsIn)
 {
-    if ($argsIn.action -notin 'sync', 'prepare', 'backup', 'flash')
+    if ($argsIn.action -notin 'sync', 'prepare', 'backup', 'flash', 'connect')
     {
         return Invoke-DeviceAction $argsIn
     }

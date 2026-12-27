@@ -63,6 +63,59 @@ function Get-VoiceStatus([bool] $ready = (Test-VoiceReady))
     return 'VB-CABLE 已检测到。请在 Codex 麦克风设置中选择 CABLE Output。'
 }
 
+# 首次配对只使用已通过 USB 核对身份的设备。已有配对记录时直接复用。
+function Connect-AirRemote
+{
+    $boards = @(Get-PairedBoards)
+    $port = Get-UsbPort
+    $board = $null
+    $ready = $null
+    $result = $null
+    $clock = $null
+
+    if ($boards.Count -gt 1)
+    {
+        throw '检测到多台已配对的 Codex Air Remote，请在 Windows 蓝牙设置中确认目标设备。'
+    }
+    if ($port)
+    {
+        $ready = Invoke-Board $port 0 $false
+        $board = Find-BoardByAddress ($ready.Split(' ')[3])
+        if ($boards.Count -eq 1 -and $boards[0].Id -ne $board.Id)
+        {
+            throw 'USB 开发板和已配对的设备不一致，请检查连接。'
+        }
+    }
+    elseif (!$boards.Count)
+    {
+        throw '首次连接请用 USB 数据线接入开发板，并打开电脑蓝牙。'
+    }
+    if (!$boards.Count -and !$board.Pairing.IsPaired)
+    {
+        if ((Get-UsbPort) -ne $port -or (Invoke-Board $port 0 $false) -ne $ready)
+        {
+            throw 'USB 设备已变化，请重新连接。'
+        }
+        $result = Wait-Result ($board.Pairing.PairAsync()) ([Windows.Devices.Enumeration.DevicePairingResult,Windows.Devices.Enumeration,ContentType=WindowsRuntime]) 25000
+        if ($result.Status -notin 'Paired', 'AlreadyPaired')
+        {
+            throw "Windows 蓝牙配对未完成（$($result.Status)）。"
+        }
+    }
+    Start-Bridge
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ((Get-BridgeState) -ne 'connected' -and $clock.ElapsedMilliseconds -lt 25000)
+    {
+        Start-Sleep -Milliseconds 250
+    }
+    if ((Get-BridgeState) -ne 'connected')
+    {
+        throw '已配对，桥接仍在等待开发板。请确认板子在附近，且未连接另一台电脑。'
+    }
+
+    return '开发板已连接，蓝牙桥接已就绪。'
+}
+
 function Start-Bridge
 {
     if ((Get-BridgeState) -eq 'stopped')
@@ -237,7 +290,7 @@ function Get-Digest([string] $path)
 
 function Test-Bundle
 {
-    foreach ($name in 'esptool.exe', 'partition-table.bin', 'codex_air_remote.bin', 'thread_bridge.ps1', 'AirRemoteAudio.cs', 'CablePlayback.cs', 'desktop_dictation.ps1')
+    foreach ($name in 'esptool.exe', 'partition-table.bin', 'codex_air_remote.bin', 'thread_bridge.ps1', 'ble_device.ps1', 'AirRemoteAudio.cs', 'CablePlayback.cs', 'desktop_dictation.ps1')
     {
         if (!$manifest.files.PSObject.Properties[$name])
         {

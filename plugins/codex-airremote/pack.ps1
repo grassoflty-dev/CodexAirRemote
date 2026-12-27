@@ -47,6 +47,7 @@ finally
 }
 $files = @(
     'windows\host\thread_bridge.ps1'
+    'windows\host\ble_device.ps1'
     'windows\host\AirRemoteAudio.cs'
     'windows\host\CablePlayback.cs'
     'windows\host\desktop_dictation.ps1'

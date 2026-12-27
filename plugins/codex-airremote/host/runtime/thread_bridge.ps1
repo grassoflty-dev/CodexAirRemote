@@ -6,7 +6,8 @@
 )
 
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Runtime.WindowsRuntime, System.Drawing
+Add-Type -AssemblyName System.Drawing
+. (Join-Path $PSScriptRoot 'ble_device.ps1')
 $utf8 = [Text.UTF8Encoding]::new($false)
 $serviceId = [guid]'868c9bf4-4833-41b8-9624-7cd000000002'
 $valueId = [guid]'868c9bf5-4833-41b8-9624-7cd000000002'
@@ -52,34 +53,6 @@ function Set-VoiceError([string] $message)
 function Test-Stop
 {
     return $PanelService -and ($stopSignal.WaitOne(0) -or !(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue))
-}
-
-function Wait-Result($operation, [type] $type)
-{
-    $method = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-        $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
-        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-    } | Select-Object -First 1
-    $task = $method.MakeGenericMethod($type).Invoke($null, @($operation))
-    if (!$task.Wait(10000))
-    {
-        $operation.Cancel()
-        throw 'Bluetooth operation timed out'
-    }
-    return $task.Result
-}
-
-function Get-Board
-{
-    $selector = [Windows.Devices.Bluetooth.BluetoothLEDevice,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]::GetDeviceSelectorFromPairingState($true)
-    $found = [Windows.Devices.Enumeration.DeviceInformation,Windows.Devices.Enumeration,ContentType=WindowsRuntime]::FindAllAsync($selector)
-    $devices = Wait-Result $found ([Windows.Devices.Enumeration.DeviceInformationCollection,Windows.Devices.Enumeration,ContentType=WindowsRuntime])
-    $boards = @($devices | Where-Object Name -eq 'Codex Air Remote')
-    if ($boards.Count -ne 1)
-    {
-        throw "Expected one paired Codex Air Remote, found $($boards.Count)"
-    }
-    return $boards[0]
 }
 
 function Read-CodexMessage([int] $timeout)
@@ -618,11 +591,6 @@ function Connect-Board
         {
             throw 'BLE subscription failed'
         }
-        if ($connected)
-        {
-            $null = $connected.Set()
-        }
-        Write-Host 'Codex Air Remote connected'
         while ($true)
         {
             if (Test-Stop)
@@ -650,6 +618,11 @@ function Connect-Board
             finally
             {
                 ([System.IDisposable]$reader).Dispose()
+            }
+            if ($connected -and !$connected.WaitOne(0))
+            {
+                $null = $connected.Set()
+                Write-Host 'Codex Air Remote connected'
             }
             if ($Probe)
             {
