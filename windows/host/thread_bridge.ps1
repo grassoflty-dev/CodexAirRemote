@@ -375,12 +375,38 @@ function Receive-Audio($buffer)
     }
 }
 
+# 发送请求的读取可能先于最后一个通知回调完成，先消化队列再校验结束帧。
+function Read-AudioNotification($queue, [int] $timeout)
+{
+    $event = $null
+    $buffer = $null
+
+    if (!$queue.TryTake([ref]$event, $timeout))
+    {
+        return $false
+    }
+    $buffer = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattValueChangedEventArgs].GetProperty('CharacteristicValue').GetValue($event)
+
+    return Receive-Audio $buffer
+}
+
+function Wait-RecordingEnd($queue)
+{
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+
+    while (!$recording.ended -and !$recording.invalid -and $timer.ElapsedMilliseconds -lt 1500)
+    {
+        $null = Read-AudioNotification $queue 50
+    }
+    Write-BridgeTrace '结束帧' "等待 $($timer.ElapsedMilliseconds) ms 帧数=$($recording.next) 结束=$($recording.ended)"
+}
+
 function Send-Question($item)
 {
     if (!$recording.ended -or $recording.invalid -or $recording.next -lt 5)
     {
         Write-BridgeTrace '录音不完整' "帧数=$($recording.next) 结束=$($recording.ended) 丢帧=$($recording.invalid)"
-        throw '录音不完整，请靠近电脑，重新录制至少一秒。'
+        throw '录音不完整，请重新录制至少一秒。'
     }
     try
     {
@@ -690,6 +716,25 @@ function Connect-Board
                 }
                 try
                 {
+                    if ($command -eq 5 -and $recording -and !$recording.ended)
+                    {
+                        $script:bridgeStage = '等待音频结束帧'
+                        Wait-RecordingEnd $subscription.queue
+                    }
+                    if ($command -eq 6)
+                    {
+                        $reason = switch ($direction)
+                        {
+                            0 { '普通取消' }
+                            1 { '麦克风读取失败' }
+                            2 { '蓝牙发送拥塞或队列失败' }
+                            3 { '蓝牙链路不可用' }
+                            4 { '录音达到上限' }
+                            5 { '麦克风启动失败' }
+                            default { '未识别的取消原因' }
+                        }
+                        Write-BridgeTrace '取消录音' "$reason 帧数=$($recording.next)"
+                    }
                     $reply = Invoke-Control $command $index $id $direction
                 }
                 catch
@@ -703,24 +748,21 @@ function Connect-Board
                     $reply = @{flags = 4; data = [byte[]]::new(0)}
                 }
                 $script:bridgeStage = "回复请求 $command"
+                $prepareMs = $timer.ElapsedMilliseconds
                 Write-Reply $characteristic $id $reply $device
-                if ($command -in 4, 5, 6 -or $timer.ElapsedMilliseconds -ge 5000)
+                if ($command -in 4, 5, 6 -or $timer.ElapsedMilliseconds -ge 1500)
                 {
-                    Write-BridgeTrace $bridgeStage "完成 $($timer.ElapsedMilliseconds) ms 标志=$($reply.flags)"
+                    $writeMs = $timer.ElapsedMilliseconds - $prepareMs
+
+                    Write-BridgeTrace $bridgeStage "处理 $prepareMs ms 蓝牙回传 $writeMs ms 标志=$($reply.flags)"
                 }
             }
             do
             {
-                $event = $null
-                $audio = $false
                 $script:bridgeStage = if ($recording) { '接收录音' } else { '等待通知' }
                 $wait = if ($recording) { 250 } else { 1000 }
-                if ($subscription.queue.TryTake([ref]$event, $wait))
-                {
-                    $buffer = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattValueChangedEventArgs].GetProperty('CharacteristicValue').GetValue($event)
-                    $audio = Receive-Audio $buffer
-                }
-                elseif ($recording -and !$recording.ended -and $recording.lastAudio.ElapsedMilliseconds -ge 5000)
+                $audio = Read-AudioNotification $subscription.queue $wait
+                if (!$audio -and $recording -and !$recording.ended -and $recording.lastAudio.ElapsedMilliseconds -ge 5000)
                 {
                     Write-BridgeTrace $bridgeStage "音频超时 已接收 $($recording.next) 帧"
                     Set-VoiceError '录音中断，5 秒内未收到音频，请重新录音。'

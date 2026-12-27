@@ -81,17 +81,27 @@ bool thread_link_audio_ready(void)
     return ready;
 }
 
-bool thread_link_audio(void *data, uint16_t length)
+esp_err_t thread_link_audio(void *data, uint16_t length)
 {
     bool ready;
+    bool busy;
     uint16_t conn;
 
     xSemaphoreTake(lock, portMAX_DELAY);
-    ready = subscribed && !congested && mtu >= length + 3;
+    ready = subscribed && mtu >= length + 3;
+    busy = congested;
     conn = connection;
     xSemaphoreGive(lock);
+    if (!ready)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (busy)
+    {
+        return ESP_ERR_TIMEOUT;
+    }
 
-    return ready && esp_ble_gatts_send_indicate(profile, conn, handles[VALUE], length, data, false) == ESP_OK;
+    return esp_ble_gatts_send_indicate(profile, conn, handles[VALUE], length, data, false);
 }
 
 void thread_link_init(void)

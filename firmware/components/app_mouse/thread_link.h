@@ -1,5 +1,6 @@
 #pragma once
 
+#include "esp_err.h"
 #include "esp_gatts_api.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -45,7 +46,7 @@ typedef struct
 } thread_page_t;
 
 bool thread_link_audio_ready(void);
-bool thread_link_audio(void *data, uint16_t length);
+esp_err_t thread_link_audio(void *data, uint16_t length);
 uint32_t thread_link_id(void);
 void thread_link_init(void);
 bool thread_link_event(esp_gatts_cb_event_t event, esp_gatt_if_t interface, esp_ble_gatts_cb_param_t *param);

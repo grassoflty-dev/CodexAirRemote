@@ -31,6 +31,7 @@ static uint16_t page;
 static bool detail;
 static bool recording;
 static bool finishing;
+static thread_mic_result_t cancel_reason;
 static bool return_after_cancel;
 static lv_obj_t *buttons[2];
 static lv_obj_t *scroll_buttons[2];
@@ -116,7 +117,7 @@ static void show_detail(bool enabled)
     lv_label_set_text_static(header, detail ? "会话" : "会话列表");
 }
 
-static void request(uint8_t command)
+static void request_with_reason(uint8_t command, thread_mic_result_t reason)
 {
     app_ui_note_activity();
     if (command == THREAD_SEND && recording)
@@ -161,7 +162,13 @@ static void request(uint8_t command)
         lv_obj_set_hidden(meter, true);
         lv_label_set_text_static(header, command == THREAD_SEND ? "正在发送" : "正在取消");
     }
-    thread_link_request(command, page, 0);
+    cancel_reason = reason;
+    thread_link_request(command, page, (uint8_t)reason);
+}
+
+static void request(uint8_t command)
+{
+    request_with_reason(command, THREAD_MIC_OK);
 }
 
 /* 先把相邻标题移到中央，桥接端只需补齐新露出的一行。 */
@@ -434,7 +441,9 @@ void thread_panel_tick(void)
     }
     if (overlay && recording && !pending && !thread_mic_running())
     {
-        if (finishing && !thread_mic_failed())
+        thread_mic_result_t outcome = thread_mic_result();
+
+        if (finishing && outcome == THREAD_MIC_OK)
         {
             finishing = false;
             recording = false;
@@ -444,7 +453,7 @@ void thread_panel_tick(void)
         {
             finishing = false;
             recording = false;
-            request(THREAD_CANCEL);
+            request_with_reason(THREAD_CANCEL, outcome);
         }
     }
     if (overlay && !pending && visible.count && !recording && lv_tick_elaps(refreshed) >= 5000)
@@ -517,7 +526,7 @@ void thread_panel_tick(void)
         if (recording && !thread_mic_start(thread_link_id()))
         {
             recording = false;
-            request(THREAD_CANCEL);
+            request_with_reason(THREAD_CANCEL, THREAD_MIC_START_ERROR);
             lv_label_set_text_static(header, "麦克风不可用");
 
             return;
@@ -535,6 +544,24 @@ void thread_panel_tick(void)
             if (visible.flags & THREAD_UNCONFIRMED)
             {
                 lv_label_set_text_static(header, "请查看电脑确认");
+            }
+            else if (command == THREAD_CANCEL && cancel_reason != THREAD_MIC_OK)
+            {
+                const char *message = "蓝牙发送失败";
+
+                if (cancel_reason == THREAD_MIC_READ_ERROR || cancel_reason == THREAD_MIC_START_ERROR)
+                {
+                    message = "麦克风不可用";
+                }
+                else if (cancel_reason == THREAD_MIC_LINK_LOST)
+                {
+                    message = "请连接蓝牙";
+                }
+                else if (cancel_reason == THREAD_MIC_LIMIT)
+                {
+                    message = "录音已取消";
+                }
+                lv_label_set_text_static(header, message);
             }
             else
             {

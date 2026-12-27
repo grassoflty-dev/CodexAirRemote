@@ -1,10 +1,10 @@
 # Codex Air Remote 设备面板
 
-适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.9 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.3 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
+适用于 Windows x64、已登录的 Codex 桌面版和 ESP32-C6-Touch-AMOLED-2.16。从 Windows 通知区域打开设备面板。插件 1.5.10 使用桌面听写，无需 API 密钥。开发板使用固件 1.4.4 时可通过 ↑ ↓ 按钮滚动桌面会话正文。
 
 ## 使用
 
-蓝牙桥接自动重连。辅助程序将最近 64 条连接与语音操作记录（时间、阶段、耗时和错误码）写入 `%LOCALAPPDATA%\CodexAirRemote\bridge-status.txt`。录音中断后请重新录音。
+蓝牙桥接自动重连。辅助程序将最近 64 条连接与语音操作记录（时间、阶段、耗时和错误码）写入 `%LOCALAPPDATA%\CodexAirRemote\bridge-status.txt`。录音中断后请重新录音。固件 1.4.4 可报告自动取消原因。发送时如果结束帧仍在传输，桥接最多等待 1.5 秒，校验完整后才提交听写。
 
 1. 在 Codex 桌面版“插件”中添加 Git 插件源 `https://github.com/grassoflty-dev/CodexAirRemote.git`。选中 Air Remote，安装 Codex Air Remote。已打开本仓库时可直接使用项目插件源。
 2. Codex 加载插件服务后，单击 Windows 通知区域的绿色 Air Remote 图标。若未看到图标，请展开隐藏图标。首次安装后仍未出现时，重新启动 Codex 桌面版。
@@ -42,7 +42,7 @@
 在仓库根目录使用 ESP-IDF 5.5.5 构建，并运行以下命令。发布时保留完整插件目录及 `host/runtime`，并附上仓库的 `.agents/plugins/marketplace.json`。运行时目录由打包脚本生成并随 Git 仓库分发。安装时无需执行构建或打包脚本。
 
 ```powershell
-idf.py -C firmware "-DPROJECT_VER=1.4.3" build
+idf.py -C firmware "-DPROJECT_VER=1.4.4" build
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremote\pack.ps1
 ```
 
@@ -50,6 +50,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plugins\codex-airremot
 
 ## 内置文件
 
-- 固件版本为 `1.4.3`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
+- 固件版本为 `1.4.4`，应用镜像写入 `0x200000`。分区表仅用于检查兼容性。
 - `host/runtime/manifest.json` 记录每个运行文件的 SHA-256。Git 保留原始字节，确保跨电脑校验一致。
 - 烧录工具采用乐鑫发布的 [Windows x64 esptool 5.4.0](https://github.com/espressif/esptool/releases/tag/v5.4.0)，[源码](https://github.com/espressif/esptool/tree/v5.4.0)和[许可证](host/runtime/LICENSE)可查阅。

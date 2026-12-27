@@ -2,6 +2,7 @@
 #include "thread_link.h"
 #include "app_busy.h"
 #include "board.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdatomic.h>
@@ -9,7 +10,9 @@
 enum
 {
     SAMPLES = 320,
-    MAX_FRAMES = 3000
+    MAX_FRAMES = 3000,
+    AUDIO_RETRY_MS = 60,
+    AUDIO_RETRY_DELAY_MS = 4
 };
 
 typedef struct
@@ -23,7 +26,7 @@ typedef struct
 static atomic_bool running;
 static atomic_bool stop;
 static atomic_bool sending;
-static atomic_bool failed;
+static atomic_uchar result;
 static atomic_uchar level;
 static uint32_t recording_id;
 
@@ -84,6 +87,35 @@ static uint8_t encode(int sample, int *predictor, int *index)
     return code;
 }
 
+/* 只重试尚未入队的同一帧，等待上限小于 I2S DMA 缓冲时长。 */
+static thread_mic_result_t send_frame(mic_packet_t *packet)
+{
+    int64_t deadline = esp_timer_get_time() + AUDIO_RETRY_MS * 1000;
+    esp_err_t status;
+
+    for (;;)
+    {
+        status = thread_link_audio(packet, sizeof(*packet));
+        if (status == ESP_OK)
+        {
+            return THREAD_MIC_OK;
+        }
+        if (status != ESP_ERR_TIMEOUT && status != ESP_FAIL && status != ESP_ERR_NO_MEM)
+        {
+            return THREAD_MIC_LINK_LOST;
+        }
+        if (atomic_load(&stop) && !atomic_load(&sending))
+        {
+            return THREAD_MIC_OK;
+        }
+        if (esp_timer_get_time() >= deadline)
+        {
+            return THREAD_MIC_BLE_BUSY;
+        }
+        vTaskDelay(pdMS_TO_TICKS(AUDIO_RETRY_DELAY_MS));
+    }
+}
+
 static void capture(void *arg)
 {
     esp_codec_dev_handle_t mic = board_microphone();
@@ -91,15 +123,20 @@ static void capture(void *arg)
     mic_packet_t packet = {.id = recording_id, .samples = SAMPLES};
     int predictor = 0;
     int index = 0;
-    bool ok = mic && esp_codec_dev_set_in_gain(mic, 25) == ESP_CODEC_DEV_OK;
+    thread_mic_result_t outcome = THREAD_MIC_OK;
 
-    while (ok && !atomic_load(&stop) && packet.sequence < MAX_FRAMES)
+    if (!mic || esp_codec_dev_set_in_gain(mic, 25) != ESP_CODEC_DEV_OK)
+    {
+        outcome = THREAD_MIC_READ_ERROR;
+    }
+
+    while (outcome == THREAD_MIC_OK && !atomic_load(&stop) && packet.sequence < MAX_FRAMES)
     {
         unsigned int peak = 0;
 
         if (esp_codec_dev_read(mic, stereo, sizeof(stereo)) != ESP_CODEC_DEV_OK)
         {
-            ok = false;
+            outcome = THREAD_MIC_READ_ERROR;
             break;
         }
         for (int i = 0; i < SAMPLES; i += 2)
@@ -122,15 +159,19 @@ static void capture(void *arg)
             packet.packed[i / 2] = (high << 4) | low;
         }
         atomic_store(&level, peak > 8192 ? 100 : peak * 100 / 8192);
-        ok = thread_link_audio(&packet, sizeof(packet));
+        outcome = send_frame(&packet);
         packet.sequence++;
     }
-    if (ok && atomic_load(&sending))
+    if (outcome == THREAD_MIC_OK && atomic_load(&sending))
     {
         packet.samples = 0;
-        ok = thread_link_audio(&packet, sizeof(packet));
+        outcome = send_frame(&packet);
     }
-    atomic_store(&failed, !ok || !atomic_load(&stop));
+    if (outcome == THREAD_MIC_OK && !atomic_load(&stop))
+    {
+        outcome = THREAD_MIC_LIMIT;
+    }
+    atomic_store(&result, outcome);
     app_busy_release(APP_BUSY_VOICE);
     atomic_store(&running, false);
     vTaskDelete(NULL);
@@ -144,7 +185,7 @@ bool thread_mic_start(uint32_t id)
     }
     recording_id = id;
     atomic_store(&level, 0);
-    atomic_store(&failed, false);
+    atomic_store(&result, THREAD_MIC_OK);
     atomic_store(&sending, false);
     atomic_store(&stop, false);
     atomic_store(&running, true);
@@ -176,7 +217,7 @@ bool thread_mic_running(void)
     return atomic_load(&running);
 }
 
-bool thread_mic_failed(void)
+thread_mic_result_t thread_mic_result(void)
 {
-    return atomic_load(&failed);
+    return atomic_load(&result);
 }
