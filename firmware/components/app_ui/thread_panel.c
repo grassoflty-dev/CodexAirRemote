@@ -32,6 +32,8 @@ static bool detail;
 static bool recording;
 static bool finishing;
 static bool limit_reached;
+static uint16_t received_bytes;
+static uint32_t last_fragment;
 static thread_mic_result_t cancel_reason;
 static bool return_after_cancel;
 static lv_obj_t *buttons[2];
@@ -168,8 +170,17 @@ static void request_with_reason(uint8_t command, thread_mic_result_t reason)
         thread_mic_diagnostics(command, reason);
     }
     cancel_reason = reason;
-    thread_link_request(command, page, command == THREAD_SEND || command == THREAD_STATUS ?
-                        THREAD_EXTENDED : (uint8_t)reason);
+    received_bytes = 0;
+    last_fragment = started;
+    if (command == THREAD_REFRESH || command == THREAD_STATUS)
+    {
+        thread_link_request(command, page, THREAD_PAGE_COMPRESSION |
+                            (command == THREAD_STATUS ? THREAD_EXTENDED : 0));
+    }
+    else
+    {
+        thread_link_request(command, page, command == THREAD_SEND ? THREAD_EXTENDED : (uint8_t)reason);
+    }
 }
 
 static void request(uint8_t command)
@@ -211,7 +222,9 @@ static void move_selection(int direction)
     }
     pending = THREAD_PAGE;
     started = lv_tick_get();
-    thread_link_request(THREAD_PAGE, page, step);
+    received_bytes = 0;
+    last_fragment = started;
+    thread_link_request(THREAD_PAGE, page, step | THREAD_PAGE_COMPRESSION);
 }
 
 static void back(void)
@@ -496,7 +509,18 @@ void thread_panel_tick(void)
             lv_label_set_text_static(header, "正在确认发送");
         }
     }
-    if (!ble_mouse_connected() || lv_tick_elaps(started) > (pending == THREAD_SEND ? 90000 : 12000))
+    if (pending == THREAD_REFRESH || pending == THREAD_PAGE || pending == THREAD_STATUS)
+    {
+        uint16_t bytes = thread_link_received();
+
+        if (bytes > received_bytes)
+        {
+            received_bytes = bytes;
+            last_fragment = lv_tick_get();
+        }
+    }
+    if (!ble_mouse_connected() || lv_tick_elaps(started) > (pending == THREAD_SEND ? 90000 : 45000) ||
+        (pending != THREAD_SEND && lv_tick_elaps(last_fragment) > 12000))
     {
         if (pending == THREAD_START || pending == THREAD_CANCEL || pending == THREAD_SEND)
         {

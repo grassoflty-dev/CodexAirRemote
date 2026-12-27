@@ -680,7 +680,47 @@ function Test-NewPageRequest($queue, [uint32] $id)
     return $false
 }
 
-function Write-Reply($characteristic, [uint32] $id, $reply, $device, $queue = $null)
+# 每个分片独立编码，两个字节的零游程标记不会跨越分片边界。
+function Get-PackedPage([byte[]] $data, [int] $capacity)
+{
+    $chunks = [Collections.Generic.List[object]]::new()
+    $buffer = [byte[]]::new($capacity)
+    $offset = 0
+    $start = 0
+    $filled = 0
+    $run = 0
+
+    while ($offset -lt $data.Length)
+    {
+        $start = $offset
+        $filled = 0
+        while ($offset -lt $data.Length -and $filled -lt $capacity)
+        {
+            if ($data[$offset] -ne 0)
+            {
+                $buffer[$filled++] = $data[$offset++]
+                continue
+            }
+            if ($filled + 2 -gt $capacity)
+            {
+                break
+            }
+            $run = 1
+            while ($run -lt 255 -and $offset + $run -lt $data.Length -and !$data[$offset + $run])
+            {
+                $run++
+            }
+            $buffer[$filled++] = 0
+            $buffer[$filled++] = $run
+            $offset += $run
+        }
+        $chunks.Add(@{offset = $start; bytes = [byte[]]$buffer[0..($filled - 1)]})
+    }
+
+    return $chunks
+}
+
+function Write-Reply($characteristic, [uint32] $id, $reply, $device, $queue = $null, [bool] $compress = $false)
 {
     $length = $reply.data.Length
     if ($length -notin 0, 2400, 7200)
@@ -696,6 +736,22 @@ function Write-Reply($characteristic, [uint32] $id, $reply, $device, $queue = $n
         throw 'Invalid BLE MTU'
     }
     $offset = 0
+    $chunkIndex = 0
+    $count = [byte]($length / 2400)
+    $chunks = @()
+    if ($compress -and $length -and $capacity -ge 2)
+    {
+        $chunks = @(Get-PackedPage $reply.data $capacity)
+        if ($chunks.Count -lt [Math]::Ceiling($length / $capacity))
+        {
+            $count = $count -bor 128
+            Write-BridgeTrace '列表压缩' "$length 字节，$($chunks.Count) 个分片"
+        }
+        else
+        {
+            $chunks = @()
+        }
+    }
     do
     {
         if ($length -and $queue -and (Test-NewPageRequest $queue $id))
@@ -704,18 +760,33 @@ function Write-Reply($characteristic, [uint32] $id, $reply, $device, $queue = $n
 
             return $false
         }
-        $size = [Math]::Min($capacity, $length - $offset)
+        if ($chunks.Count)
+        {
+            $chunk = $chunks[$chunkIndex]
+            $payload = $chunk.bytes
+            $chunkIndex++
+            $next = if ($chunkIndex -lt $chunks.Count) { $chunks[$chunkIndex].offset } else { $length }
+        }
+        else
+        {
+            $next = [Math]::Min($offset + $capacity, $length)
+            $payload = $null
+            if ($length)
+            {
+                $payload = [byte[]]$reply.data[$offset..($next - 1)]
+            }
+        }
         $writer = [Windows.Storage.Streams.DataWriter,Windows.Storage.Streams,ContentType=WindowsRuntime]::new()
         try
         {
             $writer.ByteOrder = 'LittleEndian'
             $writer.WriteUInt32($id)
             $writer.WriteUInt16($offset)
-            $writer.WriteByte([byte]($length / 2400))
+            $writer.WriteByte($count)
             $writer.WriteByte($reply.flags)
-            if ($size)
+            if ($length)
             {
-                $writer.WriteBytes($reply.data[$offset..($offset + $size - 1)])
+                $writer.WriteBytes($payload)
             }
             $operation = $method.Invoke($characteristic, @($writer.DetachBuffer(), $option))
             $result = Wait-Result $operation ([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCommunicationStatus,Windows.Devices.Bluetooth,ContentType=WindowsRuntime]) -device $device
@@ -729,7 +800,7 @@ function Write-Reply($characteristic, [uint32] $id, $reply, $device, $queue = $n
         {
             ([System.IDisposable]$writer).Dispose()
         }
-        $offset += $size
+        $offset = $next
     } while ($offset -lt $length)
 
     return $true
@@ -811,6 +882,11 @@ function Connect-Board
                 $index = $reader.ReadUInt16()
                 $command = $reader.ReadByte()
                 $direction = $reader.ReadByte()
+                $compress = $command -in 1, 2, 7 -and ($direction -band 64)
+                if ($compress)
+                {
+                    $direction = $direction -band 191
+                }
             }
             finally
             {
@@ -886,7 +962,7 @@ function Connect-Board
                 }
                 $script:bridgeStage = "回复请求 $command"
                 $prepareMs = $timer.ElapsedMilliseconds
-                if (!(Write-Reply $characteristic $id $reply $device $subscription.queue))
+                if (!(Write-Reply $characteristic $id $reply $device $subscription.queue $compress))
                 {
                     $script:lastPage = $null
                     continue

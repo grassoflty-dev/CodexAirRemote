@@ -142,6 +142,17 @@ void thread_link_request(uint8_t command, uint16_t page, uint8_t row)
     }
 }
 
+uint16_t thread_link_received(void)
+{
+    uint16_t bytes;
+
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bytes = received;
+    xSemaphoreGive(lock);
+
+    return bytes;
+}
+
 uint8_t thread_link_take_progress(void)
 {
     uint8_t stage;
@@ -177,7 +188,7 @@ bool thread_link_take(thread_page_t *page)
         }
         else if (incoming.count == 1)
         {
-            uint16_t offset = request.row == THREAD_STEP_PREV ? 0 : 4 * THREAD_HALF_BYTES;
+            uint16_t offset = (request.row & ~THREAD_PAGE_COMPRESSION) == THREAD_STEP_PREV ? 0 : 4 * THREAD_HALF_BYTES;
 
             if (request.command == THREAD_STATUS)
             {
@@ -198,6 +209,37 @@ bool thread_link_take(thread_page_t *page)
     return ready;
 }
 
+/* 压缩分片中的非零字节原样传送，零字节后跟连续零的数量。偏移按解码后长度计。 */
+static bool unpack_chunk(const uint8_t *data, uint16_t size, uint16_t capacity, uint16_t *written)
+{
+    uint16_t used = 0;
+    uint16_t run;
+    uint8_t value;
+
+    for (uint16_t i = 0; i < size; i++)
+    {
+        value = data[i];
+        run = 1;
+        if (!value)
+        {
+            if (++i >= size || !data[i])
+            {
+                return false;
+            }
+            run = data[i];
+        }
+        if (run > capacity - used)
+        {
+            return false;
+        }
+        memset(incoming.bitmap + received + used, value, run);
+        used += run;
+    }
+    *written = used;
+
+    return true;
+}
+
 /* 每个分片带请求号和偏移，过期响应、错序分片及超长标题都不能覆盖当前页面。 */
 static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
 {
@@ -208,6 +250,9 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     uint8_t flags;
     bool single_row;
     bool status_row;
+    bool packed;
+    uint8_t direction;
+    uint16_t expected;
 
     if (length < 8)
     {
@@ -215,12 +260,19 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     }
     memcpy(&id, data, 4);
     memcpy(&offset, data + 4, 2);
-    count = data[6];
+    packed = (data[6] & THREAD_PACKED_COUNT) != 0;
+    count = data[6] & ~THREAD_PACKED_COUNT;
+    direction = request.row & ~THREAD_PAGE_COMPRESSION;
+    expected = count * 2 * THREAD_HALF_BYTES;
     flags = data[7];
     size = length - 8;
     if (id != request.id || !request.command || complete)
     {
         return ESP_GATT_OK;
+    }
+    if (packed && (!(request.row & THREAD_PAGE_COMPRESSION) || !count))
+    {
+        return ESP_GATT_INVALID_ATTR_LEN;
     }
     if (request.command == THREAD_SEND && request.row == THREAD_EXTENDED && !offset && !count && !size &&
         (flags == THREAD_PROGRESS_DICTATION || flags == THREAD_PROGRESS_CONFIRM))
@@ -229,17 +281,17 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
 
         return ESP_GATT_OK;
     }
-    status_row = request.command == THREAD_STATUS && request.row == THREAD_EXTENDED &&
+    status_row = request.command == THREAD_STATUS && direction == THREAD_EXTENDED &&
                  count == 1 && flags >= THREAD_EXTENDED && flags < THREAD_EXTENDED + 12;
     single_row = status_row || (request.command == THREAD_PAGE &&
-                 (request.row == THREAD_STEP_PREV || request.row == THREAD_STEP_NEXT));
+                 (direction == THREAD_STEP_PREV || direction == THREAD_STEP_NEXT));
     if (offset != received || count > THREAD_ROWS || (!status_row && (flags & ~127)) ||
         (flags == THREAD_UNCONFIRMED && request.command != THREAD_SEND) ||
         (flags == THREAD_UNCHANGED && request.command != THREAD_STATUS) ||
         (count && (count != THREAD_ROWS && !(count == 1 && single_row))) ||
         (count && !status_row && (flags & ~(THREAD_PREV | THREAD_NEXT))) ||
         (request.command >= THREAD_OPEN && request.command != THREAD_STATUS && count) ||
-        offset + size > count * 2 * THREAD_HALF_BYTES || (!size && count))
+        offset > expected || (!packed && size > expected - offset) || (!size && count))
     {
         return ESP_GATT_INVALID_ATTR_LEN;
     }
@@ -249,9 +301,19 @@ static esp_gatt_status_t receive_chunk(const uint8_t *data, uint16_t length)
     }
     incoming.count = count;
     incoming.flags = flags;
-    memcpy(incoming.bitmap + offset, data + 8, size);
+    if (packed)
+    {
+        if (!unpack_chunk(data + 8, size, expected - offset, &size))
+        {
+            return ESP_GATT_INVALID_ATTR_LEN;
+        }
+    }
+    else
+    {
+        memcpy(incoming.bitmap + offset, data + 8, size);
+    }
     received += size;
-    complete = received == count * 2 * THREAD_HALF_BYTES;
+    complete = received == expected;
 
     return ESP_GATT_OK;
 }
