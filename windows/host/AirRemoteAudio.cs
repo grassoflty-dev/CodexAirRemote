@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Threading;
 
-public static class AirRemoteAudio
+public sealed class AirRemoteAudio : IDisposable
 {
     private static readonly int[] Steps =
     {
@@ -38,43 +41,79 @@ public static class AirRemoteAudio
         return (short)predictor;
     }
 
-    // 连续解码板端 16 kHz IMA ADPCM，再按 3:2 插值为 24 kHz 单声道 PCM16。
-    public static byte[] Decode(byte[] frames)
+    private readonly BlockingCollection<byte[]> frames = new BlockingCollection<byte[]>(3000);
+    private int predictor;
+    private int index;
+    private long energy;
+    private int count;
+
+    public void AddFrame(byte[] frame)
     {
-        int predictor = 0;
-        int index = 0;
-        long energy = 0;
-        short[] samples = new short[frames.Length * 2];
-        short[] output = new short[frames.Length * 3];
+        frames.Add(frame);
+    }
+
+    public void Complete()
+    {
+        frames.CompleteAdding();
+    }
+
+    public void Dispose()
+    {
+        frames.Dispose();
+    }
+
+    // 每五帧输出一块，跨块保留预测器和最后一个采样点，避免插值断点。
+    public IEnumerable<byte[]> GetPcm(CancellationToken cancellation)
+    {
+        short[] samples = new short[2002];
+        int used = 0;
+        int blocks = 0;
+
+        foreach (byte[] frame in frames.GetConsumingEnumerable(cancellation))
+        {
+            foreach (byte value in frame)
+            {
+                samples[used++] = Sample(value >> 4, ref predictor, ref index);
+                samples[used++] = Sample(value & 15, ref predictor, ref index);
+            }
+            if (++blocks == 5)
+            {
+                yield return ConvertSamples(samples, used - 2);
+                samples[0] = samples[used - 2];
+                samples[1] = samples[used - 1];
+                used = 2;
+                blocks = 0;
+            }
+        }
+        if (used > 0)
+        {
+            samples[used] = samples[used - 1];
+            yield return ConvertSamples(samples, used);
+        }
+        if (count < 1600 || energy < 900L * count)
+        {
+            throw new ArgumentException("录音太轻或数据无效，请靠近开发板麦克风重新录制。");
+        }
+    }
+
+    private byte[] ConvertSamples(short[] samples, int length)
+    {
+        short[] output = new short[length * 3 / 2];
         byte[] pcm = new byte[output.Length * 2];
 
-        if (frames.Length < 800 || frames.Length > 480000 || frames.Length % 160 != 0)
+        for (int i = 0; i < length; i += 2)
         {
-            throw new ArgumentException("Invalid recording length");
-        }
-        for (int i = 0; i < frames.Length; i++)
-        {
-            int a = Sample(frames[i] >> 4, ref predictor, ref index);
-            int b = Sample(frames[i] & 15, ref predictor, ref index);
+            int a = samples[i];
+            int b = samples[i + 1];
+            int c = samples[i + 2];
+            int offset = i * 3 / 2;
 
-            samples[2 * i] = (short)a;
-            samples[2 * i + 1] = (short)b;
             energy += (long)a * a + (long)b * b;
+            output[offset] = (short)a;
+            output[offset + 1] = (short)((a + 2 * b) / 3);
+            output[offset + 2] = (short)((2 * b + c) / 3);
         }
-        if (energy < 900L * samples.Length)
-        {
-            throw new ArgumentException("No audible speech");
-        }
-        for (int i = 0; i < frames.Length; i++)
-        {
-            int a = samples[2 * i];
-            int b = samples[2 * i + 1];
-            int c = i + 1 < frames.Length ? samples[2 * i + 2] : b;
-
-            output[3 * i] = (short)a;
-            output[3 * i + 1] = (short)((a + 2 * b) / 3);
-            output[3 * i + 2] = (short)((2 * b + c) / 3);
-        }
+        count += length;
         Buffer.BlockCopy(output, 0, pcm, 0, pcm.Length);
 
         return pcm;

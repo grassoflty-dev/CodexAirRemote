@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -265,8 +266,48 @@ public static class CablePlayback
         }
     }
 
-    // 等待驱动消费完整的 PCM 后再停止桌面听写，避免丢失最后一句。
-    public static void Play(byte[] pcm)
+    private static readonly uint HeaderSize = (uint)Marshal.SizeOf(typeof(WaveHeader));
+
+    private static readonly int FlagsOffset = Marshal.OffsetOf(typeof(WaveHeader), "Flags").ToInt32();
+
+    // 一块非托管内存同时存放头和音频，驱动归还后才能释放。
+    private static IntPtr QueueBuffer(IntPtr handle, byte[] pcm)
+    {
+        IntPtr header = Marshal.AllocHGlobal((int)HeaderSize + pcm.Length);
+        IntPtr buffer = IntPtr.Add(header, (int)HeaderSize);
+        bool prepared = false;
+
+        try
+        {
+            Marshal.Copy(pcm, 0, buffer, pcm.Length);
+            Marshal.StructureToPtr(new WaveHeader
+            {
+                Buffer = buffer, Length = (uint)pcm.Length
+            }, header, false);
+            Check(waveOutPrepareHeader(handle, header, HeaderSize));
+            prepared = true;
+            Check(waveOutWrite(handle, header, HeaderSize));
+
+            return header;
+        }
+        catch
+        {
+            if (prepared)
+            {
+                waveOutUnprepareHeader(handle, header, HeaderSize);
+            }
+            Marshal.FreeHGlobal(header);
+            throw;
+        }
+    }
+
+    private static void ReleaseBuffer(IntPtr handle, IntPtr header)
+    {
+        Check(waveOutUnprepareHeader(handle, header, HeaderSize));
+        Marshal.FreeHGlobal(header);
+    }
+
+    public static void Play(IEnumerable<byte[]> chunks, CancellationToken cancellation)
     {
         int device = FindEndpoint(true);
         WaveFormat format = new WaveFormat
@@ -274,60 +315,56 @@ public static class CablePlayback
             Format = 1, Channels = 1, Rate = 24000, BytesPerSecond = 48000, BlockSize = 2, Bits = 16
         };
         IntPtr handle = IntPtr.Zero;
-        IntPtr header = IntPtr.Zero;
-        GCHandle pinned = default(GCHandle);
-        uint size = (uint)Marshal.SizeOf(typeof(WaveHeader));
-        bool prepared = false;
+        Queue<IntPtr> pending = new Queue<IntPtr>();
         Stopwatch clock = new Stopwatch();
 
         if (device < 0 || FindEndpoint(false) < 0)
         {
             throw new InvalidOperationException("未找到唯一的 VB-CABLE 输入和输出设备。");
         }
-        if (pcm == null || pcm.Length == 0 || pcm.Length > 2880000 || pcm.Length % 2 != 0)
-        {
-            throw new ArgumentException("录音长度无效。");
-        }
+        Check(waveOutOpen(out handle, (uint)device, ref format, IntPtr.Zero, IntPtr.Zero, 0));
         try
         {
-            Check(waveOutOpen(out handle, (uint)device, ref format, IntPtr.Zero, IntPtr.Zero, 0));
-            pinned = GCHandle.Alloc(pcm, GCHandleType.Pinned);
-            header = Marshal.AllocHGlobal((int)size);
-            Marshal.StructureToPtr(new WaveHeader
+            foreach (byte[] pcm in chunks)
             {
-                Buffer = pinned.AddrOfPinnedObject(), Length = (uint)pcm.Length
-            }, header, false);
-            Check(waveOutPrepareHeader(handle, header, size));
-            prepared = true;
-            Check(waveOutWrite(handle, header, size));
+                cancellation.ThrowIfCancellationRequested();
+                while (pending.Count > 0 && (Marshal.ReadInt32(pending.Peek(), FlagsOffset) & 1) != 0)
+                {
+                    ReleaseBuffer(handle, pending.Dequeue());
+                }
+                pending.Enqueue(QueueBuffer(handle, pcm));
+            }
             clock.Start();
-            while ((((WaveHeader)Marshal.PtrToStructure(header, typeof(WaveHeader))).Flags & 1) == 0)
+            while (pending.Count > 0)
             {
-                if (clock.ElapsedMilliseconds > pcm.Length / 48 + 3000)
+                cancellation.ThrowIfCancellationRequested();
+                if ((Marshal.ReadInt32(pending.Peek(), FlagsOffset) & 1) != 0)
+                {
+                    ReleaseBuffer(handle, pending.Dequeue());
+                }
+                else if (clock.ElapsedMilliseconds > 10000)
                 {
                     throw new TimeoutException("VB-CABLE 播放超时。");
                 }
-                Thread.Sleep(20);
+                else
+                {
+                    Thread.Sleep(10);
+                }
             }
         }
         finally
         {
-            if (prepared)
+            try
             {
                 waveOutReset(handle);
-                waveOutUnprepareHeader(handle, header, size);
+                while (pending.Count > 0)
+                {
+                    ReleaseBuffer(handle, pending.Dequeue());
+                }
             }
-            if (handle != IntPtr.Zero)
+            finally
             {
                 waveOutClose(handle);
-            }
-            if (header != IntPtr.Zero)
-            {
-                Marshal.FreeHGlobal(header);
-            }
-            if (pinned.IsAllocated)
-            {
-                pinned.Free();
             }
         }
     }

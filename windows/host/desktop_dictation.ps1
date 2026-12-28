@@ -1,5 +1,7 @@
 ﻿Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -TypeDefinition @"
+if (!('AirRemoteWindow' -as [type]))
+{
+    Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class AirRemoteWindow
@@ -50,6 +52,7 @@ public static class AirRemoteWindow
     }
 }
 "@
+}
 
 $dictationLabels = @{
     Start = @('听写', '聽寫', 'Dictate')
@@ -265,7 +268,7 @@ function Show-LatestAnswer([string] $title)
     } while ($clock.ElapsedMilliseconds -lt 3500)
 }
 
-function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
+function Invoke-DesktopDictation([string] $title, $audio, $cancellation)
 {
     $window = $null
     $windowId = $null
@@ -276,6 +279,10 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
     $cancel = $null
     $recordingId = $null
     $sent = $false
+    $active = $null
+    $send = $null
+
+    $cancellation.ThrowIfCancellationRequested()
 
     if (![CablePlayback]::Available())
     {
@@ -283,6 +290,7 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
     }
     do
     {
+        $cancellation.ThrowIfCancellationRequested()
         $window = Get-ConversationDocument $title
         $start = Find-DictationButton $window 'Start'
         if (Find-DictationButton $window 'Cancel')
@@ -315,6 +323,7 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
     }
     try
     {
+        $cancellation.ThrowIfCancellationRequested()
         $start.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         $clock.Restart()
         do
@@ -330,14 +339,16 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
         $clock.Restart()
         while (![CablePlayback]::IsCapturing($desktopExe) -and $clock.ElapsedMilliseconds -lt 3000)
         {
+            $cancellation.ThrowIfCancellationRequested()
             Start-Sleep -Milliseconds 100
         }
         if (![CablePlayback]::IsCapturing($desktopExe))
         {
             throw '请在 Codex 麦克风设置中选择 CABLE Output。'
         }
-        [CablePlayback]::Play($pcm)
+        [CablePlayback]::Play($audio.GetPcm($cancellation), $cancellation)
         Start-Sleep -Milliseconds 300
+        $cancellation.ThrowIfCancellationRequested()
         $active = Get-ConversationDocument $title
         $cancel = Find-DictationButton $active 'Cancel'
         $send = Find-DictationButton $active 'Send'
@@ -347,6 +358,7 @@ function Invoke-DesktopDictation([string] $title, [byte[]] $pcm)
         {
             throw '听写会话已变化，已停止发送。'
         }
+        $cancellation.ThrowIfCancellationRequested()
         $send.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
         $sent = $true
     }

@@ -294,11 +294,53 @@ function Get-Page([int] $index)
     return @{flags = $flags; data = $bytes}
 }
 
+# 听写和播放在独立运行空间执行，蓝牙线程继续收帧、确认和处理取消。
+function Start-Streaming
+{
+    $path = Join-Path $PSScriptRoot 'desktop_dictation.ps1'
+    $worker = [PowerShell]::Create()
+    $task = {
+        param($path, $root, $title, $audio, $cancellation)
+
+        $ErrorActionPreference = 'Stop'
+        . $path
+        Invoke-DesktopDictation $title $audio $cancellation
+    }
+
+    $recording.worker = $worker
+    $null = $worker.AddScript($task.ToString()).AddArgument($path).AddArgument($root)
+    $null = $worker.AddArgument($recording.title).AddArgument($recording.audio)
+    $null = $worker.AddArgument($recording.cancel.Token)
+    $recording.pending = $worker.BeginInvoke()
+    Write-BridgeTrace '桌面听写' '开始接收实时音频'
+}
+
 function Clear-Recording
 {
-    if ($recording)
+    if (!$recording)
     {
-        $recording.data.Dispose()
+        return
+    }
+    try
+    {
+        $recording.cancel.Cancel()
+        if ($recording.pending)
+        {
+            $null = $recording.worker.EndInvoke($recording.pending)
+        }
+    }
+    catch
+    {
+        Write-BridgeTrace '结束听写' $_.Exception.GetBaseException().GetType().Name
+    }
+    finally
+    {
+        if ($recording.worker)
+        {
+            $recording.worker.Dispose()
+        }
+        $recording.audio.Dispose()
+        $recording.cancel.Dispose()
         $script:recording = $null
     }
 }
@@ -398,6 +440,7 @@ function Receive-Audio($buffer)
         if ($reader.UnconsumedBufferLength -eq 200 -and !$recording.resume)
         {
             $recording.invalid = $true
+            $recording.cancel.Cancel()
 
             return $true
         }
@@ -423,6 +466,7 @@ function Receive-Audio($buffer)
                 Write-BridgeTrace '帧序异常' "预期=$($recording.next) 收到=$number 样本数=$samples"
             }
             $recording.invalid = $true
+            $recording.cancel.Cancel()
             return $true
         }
         if (!$samples)
@@ -431,11 +475,19 @@ function Receive-Audio($buffer)
             $recording.ackDue = $recording.resume
             return $true
         }
+        if ($recording.invalid)
+        {
+            return $true
+        }
         $recording.frameSize = $reader.UnconsumedBufferLength
         $bytes = [byte[]]::new($recording.frameSize)
         $reader.ReadBytes($bytes)
-        $recording.data.Write($bytes, 0, $bytes.Length)
+        $recording.audio.AddFrame($bytes)
         $recording.next++
+        if ($recording.next -eq 1)
+        {
+            Start-Streaming
+        }
         if ($recording.resume -and ($recording.next - $recording.confirmed -ge 5 -or
             $recording.ackClock.ElapsedMilliseconds -ge 100))
         {
@@ -477,36 +529,33 @@ function Wait-RecordingEnd($queue)
 
 function Send-Question($item, $progress)
 {
-    if (!$recording.ended -or $recording.invalid -or $recording.next -lt 5)
+    $pending = $recording.pending
+
+    if (!$pending -or !$recording.ended -or $recording.invalid -or $recording.next -lt 5)
     {
         Write-BridgeTrace '录音不完整' "帧数=$($recording.next) 结束=$($recording.ended) 丢帧=$($recording.invalid)"
         throw '录音不完整，请重新录制至少一秒。'
-    }
-    try
-    {
-        $pcm = [AirRemoteAudio]::Decode($recording.data.ToArray())
-    }
-    catch
-    {
-        throw '录音太轻或数据无效，请靠近开发板麦克风重新录制。'
     }
     $current = (Invoke-Rpc 'thread/read' @{threadId = $item.id; includeTurns = $false}).thread
     if ($current.id -ne $item.id -or $current.status.type -eq 'active' -or (Get-State $current) -in '回答中', '等待确认')
     {
         throw '会话正在回答或等待确认，请等会话空闲后再发送。'
     }
-    if (!$current.name -or @($threads | Where-Object { $_.name -eq $current.name }).Count -ne 1)
+    if ($current.name -cne $recording.title -or
+        @($threads | Where-Object name -eq $current.name).Count -ne 1)
     {
         throw '会话标题为空或重复，无法确认目标。'
     }
     $previous = Get-LatestTurn $item.id
     $script:bridgeStage = '桌面听写'
-    Write-BridgeTrace $bridgeStage "开始播放 $($recording.next) 帧"
+    Write-BridgeTrace $bridgeStage "收到 $($recording.next) 帧，等待尾音"
     if ($progress)
     {
         & $progress 128
     }
-    Invoke-DesktopDictation $current.name $pcm
+    $recording.audio.Complete()
+    $recording.pending = $null
+    $null = $recording.worker.EndInvoke($pending)
     $script:bridgeStage = '等待桌面发送确认'
     Write-BridgeTrace $bridgeStage '已提交'
     if ($progress)
@@ -574,7 +623,7 @@ function Get-PageUpdate($page, $previous, [bool] $extended)
 
 function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direction, $progress)
 {
-    if ($command -in 1, 6)
+    if ($command -in 1, 3, 6)
     {
         Clear-Recording
     }
@@ -666,8 +715,14 @@ function Invoke-Control([int] $command, [int] $index, [uint32] $id, [int] $direc
             throw '请先安装 VB-CABLE 并在 Codex 中选用 CABLE Output。'
         }
         Clear-Recording
+        if (!$item.name -or @($threads | Where-Object name -eq $item.name).Count -ne 1)
+        {
+            throw '会话标题为空或重复，无法确认目标。'
+        }
         $script:recording = @{
-            id = $id; threadId = $item.id; data = [IO.MemoryStream]::new()
+            id = $id; threadId = $item.id; title = $item.name
+            audio = [AirRemoteAudio]::new(); cancel = [Threading.CancellationTokenSource]::new()
+            worker = $null; pending = $null
             next = 0; invalid = $false; ended = $false; frameSize = 0
             resume = $direction -eq 128; confirmed = 0; ackDue = $false
             ackClock = [Diagnostics.Stopwatch]::StartNew()
@@ -1079,7 +1134,8 @@ function Connect-Board
                 {
                     Confirm-Audio $characteristic $device
                 }
-                if (!$audio -and $recording -and !$recording.ended -and $recording.lastAudio.ElapsedMilliseconds -ge 5000)
+                if (!$audio -and !$nextRequest -and $recording -and
+                    $recording.lastAudio.ElapsedMilliseconds -ge 5000)
                 {
                     Write-BridgeTrace $bridgeStage "音频超时 已接收 $($recording.next) 帧"
                     Set-VoiceError '录音中断，5 秒内未收到音频，请重新录音。'
